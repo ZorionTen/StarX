@@ -836,7 +836,14 @@ fn early_start(p: &Arc<Pending>) {
         return;
     }
     let screen = p.screen && screens_first() && screen_early();
-    if !p.shaders.is_empty() && (p.scene_input || screen || super::library::wanted_early(&p.key)) {
+    // Speculative prewarming from the book waits when commit headroom is
+    // low; what a scene's input asked for (`scene_input`) and passes over
+    // the screen never do.
+    let wanted = !p.shaders.is_empty()
+        && (p.scene_input
+            || screen
+            || (super::library::wanted_early(&p.key) && current_commit_budget(GENERAL_WORKERS.load(Ordering::Relaxed).max(2)).1));
+    if wanted {
         super::library::EARLY.fetch_add(1, Ordering::Relaxed);
         start(p, if p.scene_input { REQUESTED } else { EARLY });
     }
@@ -1123,6 +1130,77 @@ const NOT_QUEUED: u8 = 0;
 const EARLY: u8 = 1;
 const REQUESTED: u8 = 2;
 const MAKING: u8 = 3;
+
+/// Minimum remaining Windows commit charge (in MiB) before pipeline
+/// compilation stops being speculative: past it, the early lists wait and
+/// the workers thin out. A burst of pipeline creation at a heavy scene's
+/// transition exhausted the commit charge (the title's own ~32 GB of
+/// reservations on a 32 GB machine) and every `HostPipeline` came back
+/// `0x8007000E` while physical RAM was still free — the loading screen's
+/// 10-second frames. Throttled from victory-fork #777.
+/// `VICTORY_PIPELINE_COMMIT_MB=0` turns commit throttling off.
+const DEFAULT_COMMIT_FLOOR_MB: u64 = 2048;
+
+fn commit_floor_mb() -> u64 {
+    static FLOOR: OnceLock<u64> = OnceLock::new();
+    *FLOOR.get_or_init(|| {
+        std::env::var("VICTORY_PIPELINE_COMMIT_MB")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(DEFAULT_COMMIT_FLOOR_MB)
+    })
+}
+
+/// Returns `(max_concurrent_workers, allow_speculative_early)` for the
+/// current host memory headroom. Never drops the workers below 1.
+fn commit_budget(
+    base_workers: usize,
+    avail_commit_bytes: Option<u64>,
+    avail_phys_bytes: Option<u64>,
+    floor_mb: u64,
+) -> (usize, bool) {
+    let base = base_workers.max(1);
+    if floor_mb == 0 {
+        return (base, true);
+    }
+    let floor = floor_mb.saturating_mul(1024 * 1024);
+    let caution = floor.saturating_mul(2);
+    if avail_commit_bytes.is_some_and(|c| c < floor) {
+        return (1, false);
+    }
+    if avail_commit_bytes.is_some_and(|c| c < caution)
+        || avail_phys_bytes.is_some_and(|p| p < floor)
+    {
+        return (base.min(2), false);
+    }
+    (base, true)
+}
+
+/// Workers of ours now inside a pipeline's `make`, of the non-screen kinds.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+fn current_commit_budget(base_workers: usize) -> (usize, bool) {
+    #[cfg(windows)]
+    let (avail_commit, avail_phys) = (
+        crate::host::available_commit_ram(),
+        crate::host::available_physical_ram(),
+    );
+    #[cfg(not(windows))]
+    let (avail_commit, avail_phys) = (None, None);
+    let budget = commit_budget(base_workers, avail_commit, avail_phys, commit_floor_mb());
+    if !budget.1 {
+        static WARNED: std::sync::Once = std::sync::Once::new();
+        WARNED.call_once(|| {
+            tracing::info!(
+                allowed_workers = budget.0,
+                avail_commit_mb = avail_commit.map(|b| b >> 20),
+                avail_phys_mb = avail_phys.map(|b| b >> 20),
+                "throttling pipeline compilation under low memory headroom"
+            );
+        });
+    }
+    budget
+}
 
 /// How many workers may make pipelines at once that are known to take long
 /// and that no draw has asked for: a quarter of them. On a fresh cache (a
@@ -1577,9 +1655,16 @@ fn asked_workers() -> usize {
 fn next(screens_only: bool, asked_only: bool) -> Arc<Pending> {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     loop {
+        // Under memory pressure: fewer pipelines at once, and the speculative
+        // lists wait for what a draw has asked for ([`commit_budget`]). Passes
+        // over the screen are exempt: they are small and the frame waits on
+        // them.
+        let (allowed, allow_early) = current_commit_budget(GENERAL_WORKERS.load(Ordering::Relaxed).max(2));
+        let asked_only = asked_only || !allow_early;
         let quiet = quiet_slow_limit() > slow_limit();
         let cap = if quiet { queue.slow_cap() } else { slow_limit() };
-        if let Some(p) = queue.pop_in(screens_only, asked_only, cap) {
+        let free = screens_only || ACTIVE.load(Ordering::Relaxed) < allowed;
+        if free && let Some(p) = queue.pop_in(screens_only, asked_only, cap) {
             return p;
         }
         if quiet {
@@ -1676,8 +1761,16 @@ fn workers() -> bool {
                         if !screens_only && !asked_only {
                             GENERAL_BUSY.fetch_add(1, Ordering::Relaxed);
                         }
+                        if !screens_only {
+                            ACTIVE.fetch_add(1, Ordering::Relaxed);
+                        }
                         p.make();
                         p.maker.store(0, Ordering::SeqCst);
+                        if !screens_only {
+                            ACTIVE.fetch_sub(1, Ordering::Relaxed);
+                            // A waiting worker can now take the freed slot.
+                            AVAILABLE.notify_all();
+                        }
                         if !screens_only && !asked_only {
                             GENERAL_BUSY.fetch_sub(1, Ordering::Relaxed);
                         }
@@ -1765,6 +1858,30 @@ fn drained() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Commit-budget throttling (ported from victory-fork #777): the escape
+    /// hatch disables it, unknown headroom keeps full concurrency, tight or
+    /// low memory caps the workers and pauses the speculative lists.
+    #[test]
+    fn commit_budget_throttles_workers_and_early_under_pressure() {
+        const MIB: u64 = 1024 * 1024;
+        const GIB: u64 = 1024 * MIB;
+
+        // Escape hatch disables throttling.
+        assert_eq!(commit_budget(6, Some(256 * MIB), Some(256 * MIB), 0), (6, true));
+        // Unknown headroom keeps full concurrency; low physical RAM still throttles.
+        assert_eq!(commit_budget(6, None, None, 2048), (6, true));
+        assert_eq!(commit_budget(6, None, Some(512 * MIB), 2048), (2, false));
+        // Plenty of headroom: all workers + early prewarm allowed.
+        assert_eq!(commit_budget(6, Some(8 * GIB), Some(8 * GIB), 2048), (6, true));
+        assert_eq!(commit_budget(6, Some(4 * GIB), Some(2 * GIB), 2048), (6, true));
+        // Tight commit (< 2x floor = 4 GiB) or low physical RAM (< floor): max 2 workers, no early.
+        assert_eq!(commit_budget(6, Some(4 * GIB - 1), Some(8 * GIB), 2048), (2, false));
+        assert_eq!(commit_budget(6, Some(8 * GIB), Some(2 * GIB - 1), 2048), (2, false));
+        // Critical commit (< floor = 2 GiB): serialize to 1 worker, no early.
+        assert_eq!(commit_budget(6, Some(2 * GIB - 1), Some(8 * GIB), 2048), (1, false));
+        assert_eq!(commit_budget(0, Some(256 * MIB), Some(256 * MIB), 2048), (1, false));
+    }
 
     /// The slow limit is lifted once a warm library serves the run, unless
     /// forced on (`VICTORY_PIPELINE_SLOW=1`).
