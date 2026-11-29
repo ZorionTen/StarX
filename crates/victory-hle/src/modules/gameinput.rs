@@ -2679,10 +2679,15 @@ mod host {
             // 1 too. The F1 menu's DualSense source: both, no XInput.
             if slot == 0 {
                 use super::playstation::Mode;
-                // Mouse and keyboard owns the gameplay slot: no XInput pad there.
-                let mnk = super::mnk::enabled();
+                // (ZX port of Neptune's coexistence) The stand-in pad yields
+                // to a real one: XInput is polled even with the mouse and
+                // keyboard on, and the keyboard drives the slot only while
+                // no pad answers. (Was: MNK on meant no XInput pad anywhere,
+                // which left a connected controller dead in gameplay -
+                // #2436; victory-fork's `|| mnk` did the same.)
                 let dualsense_only = controls() == Controls::DualSense;
-                let xinput = if dualsense_only || mnk { [None; PADS] } else { std::array::from_fn(|slot| self.xinput(slot)) };
+                let mnk = super::mnk::enabled();
+                let xinput = if dualsense_only { [None; PADS] } else { std::array::from_fn(|slot| self.xinput(slot)) };
                 let sony = if dualsense_only { Mode::Both } else { super::playstation::mode() };
                 let generic = super::generic::enabled();
                 let hid_mode = if sony == Mode::Off && generic { Mode::Auto } else { sony };
