@@ -17,6 +17,48 @@
 //! there: loaded before `main`, it reads the 614 the static starts with, which
 //! is the version the `D3D12` folder holds.
 fn main() {
+    // The executable's icon: `zx.ico` beside this build script (ZX.exe
+    // was `victory.exe`). `winresource` shells out to `rc` on MSVC and
+    // `windres` on the GNU cross toolchain.
+    #[cfg(target_env = "msvc")]
+    {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("zx.ico");
+        if let Err(err) = res.compile() {
+            eprintln!("the icon resource was not embedded: {err}");
+        }
+    }
+    #[cfg(not(target_env = "msvc"))]
+    {
+        if let Some(windres) = ["x86_64-w64-mingw32-windres", "windres"]
+            .iter()
+            .find(|w| std::process::Command::new(w).arg("--version").status().is_ok())
+        {
+            let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
+            let rc = std::path::Path::new(&out).join("zx.rc");
+            std::fs::write(&rc, "1 ICON \"zx.ico\"\n").expect("the resource script is written");
+            let obj = std::path::Path::new(&out).join("zx.res.o");
+            let status = std::process::Command::new(windres)
+                .args([
+                    "--input",
+                    rc.to_str().expect("the path is unicode"),
+                    "--output",
+                    obj.to_str().expect("the path is unicode"),
+                    "--target=pe-x86-64",
+                ])
+                .status()
+                .expect("windres runs");
+            if status.success() {
+                println!("cargo:rustc-link-arg-bins={}", obj.display());
+            } else {
+                eprintln!("the icon resource was not compiled (windres failed)");
+            }
+        } else {
+            eprintln!("the icon resource was not embedded (no windres on PATH)");
+        }
+        // The windres step needs the icon found relative to the crate root.
+        println!("cargo:rerun-if-changed=zx.ico");
+    }
     match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
         Ok("msvc") => {
             println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
