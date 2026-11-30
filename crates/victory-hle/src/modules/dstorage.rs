@@ -2117,11 +2117,17 @@ static REPLACEMENTS: LazyLock<Vec<Replacement>> = LazyLock::new(load_replacement
 /// (ZX) Reads the replacement table at once, so the boot log says whether
 /// `VICTORY_REPLACE_STREAMS` was seen and loaded.
 pub(crate) fn init_replacements() {
+    for (k, v) in std::env::vars() {
+        if k.contains("VICTORY") {
+            tracing::info!(var = k, len = v.len(), "the process's VICTORY environment");
+        }
+    }
     LazyLock::force(&REPLACEMENTS);
 }
 
 fn load_replacements() -> Vec<Replacement> {
     let Some(spec) = std::env::var_os("VICTORY_REPLACE_STREAMS") else {
+        tracing::info!("dstorage: VICTORY_REPLACE_STREAMS is not set (no stream replacements)");
         return Vec::new();
     };
     let spec = spec.to_string_lossy().into_owned();

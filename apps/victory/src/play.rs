@@ -160,6 +160,23 @@ const KEPT: &[&str] = &[
     "VICTORY_MOUSE_SENS",
     "VICTORY_MOUSE_INVERT_Y",
     "VICTORY_WHEEL_SENS",
+    // (ZX) User tuning switches set in the environment on purpose: the
+    // stale-switch sweep must not take these (they were vanishing before
+    // every start - the skip lists, the mip caps, the throttle's escape
+    // hatch, the stream replacements).
+    "VICTORY_SKIP_PIPELINES",
+    "VICTORY_TEXTURE_MAX_DIM",
+    "VICTORY_TEXTURE_MAX_DIM_AUX",
+    "VICTORY_TEXTURE_DROP_MIPS",
+    "VICTORY_REPLACE_STREAMS",
+    "VICTORY_AMBIENT_ONCE",
+    "VICTORY_AMBIENT_SHADE",
+    "VICTORY_SHADOW_LIFT",
+    "VICTORY_WINDOW_KB",
+    "VICTORY_CARD_ROOM_FOR_TARGETS_MB",
+    "VICTORY_PIPELINE_COMMIT_MB",
+    "VICTORY_TEXTURE_ROOM_PERCENT",
+    "VICTORY_SPARE_SCALE",
     "VICTORY_WHEEL_SCROLL_INVERT",
     "VICTORY_VEHICLE_AUTO_CENTER",
     "VICTORY_PROMPTS",
