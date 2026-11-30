@@ -915,7 +915,7 @@ mod batch_tests {
         for i in 0..16 {
             both.push((9usize, i * BLOCK, BLOCK));
         }
-        for job in jobs(&both) {
+        for job in super::jobs(&both) {
             assert!(both[job.clone()].windows(2).all(|w| w[0].0 == w[1].0), "one copy to a job");
         }
     }
