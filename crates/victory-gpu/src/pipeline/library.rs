@@ -814,7 +814,6 @@ fn never_load() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_LIBRARY_LOADS").is_ok_and(|v| v.trim() == "never"))
 }
 
-<<<<<<< HEAD
 /// Pipelines a driver's compiler crashed on (names, one per line), in the
 /// library's folder: left out on later runs too ([`Making`]).
 const CRASHED_FILE: &str = "crashed.txt";
