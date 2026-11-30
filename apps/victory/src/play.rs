@@ -203,6 +203,11 @@ const KEPT: &[&str] = &[
     "VICTORY_MEMORY_TRACE",
     "VICTORY_STREAM_LOG",
     "VICTORY_WALLS_TRACE",
+    // (ZX) The relay's shape: where the fetch of read-back pieces is sent
+    // (draw queue by default, the copy queue with VICTORY_RELAY_COPY=1).
+    "VICTORY_RELAY_COPY",
+    "VICTORY_RELAY",
+    "VICTORY_LATE_WAIT",
 ];
 
 /// A `VICTORY_...` variable (in any case, as Windows reads the names) that is not a kept path.
