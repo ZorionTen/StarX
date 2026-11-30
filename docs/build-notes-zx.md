@@ -258,3 +258,38 @@ A/B with the card kept away from 99% (lower `VICTORY_TEXTURE_ROOM_PERCENT`,
 2. Crash A/B with the card kept to ~90% (same launcher block).
 3. Then the copy-back decision: GPU-side compaction (correct, expensive) or the
    console's one-frame-old read-back (cheap, faithful, changes what the title sees).
+
+---
+
+# 2026-12-01 (small hours) — the deferred read-back, built but untested
+
+`VICTORY_READBACK_LATE=1` (`f8a078a2`) is in the tree and deployed in `ZX.exe`,
+**off by default**, waiting on a playtest.
+
+What it changes: `LateReadback` (`host.rs:4732`) holds what a landing took and did
+not do — the flights, their read-backs, the bottom-of-pipe writes and signals. The
+landing after applies it first (`relay_land`, `host.rs:8090-8112`), so the fetch of
+the pieces a flight's shaders wrote leaves the landing's hot path. A title read sees
+that data one landing later, which is the console's own behaviour (`texback.rs:20-23`).
+
+Guards that make it safe to try:
+- off: every new branch is a constant (`readback_settled` is `true`, `deferred` is
+  never set, `flying()` unchanged) — no behaviour change.
+- the worker never parks with a batch pending (`flush`, `host.rs:6076-6130`), so
+  `settle`, `settle_now` and the value waits are always woken.
+- `late_met_known` and `land_before_remap` both scan a deferred batch's writes, so a
+  title write that is about to land is "met", not "missed".
+- fences are still only signalled once the bytes are in title memory, uniformly one
+  landing later (`card_done`, `Late::Signal`, `FINISHED` all from the applied batch).
+
+Known limits, on purpose:
+- the "one landing" bound is best-effort: a landing that takes a new batch before the
+  old one is applied moves the work on rather than off it. The stat line prints the
+  age mean **and the longest**, which is how that gets checked in play.
+- the fetch is still executed on the landing after, not overlapped with the card
+  running the next frame. A true overlap needs `relay_card_back` split into a submit
+  token and a wait/merge; that is the next step if this shows no gain.
+
+Watch in the log: `read-backs done by the landing after ... per frame`, the landed
+age, and whether `copying back` in the fps line falls below the 18–19 ms it has sat
+at in every run so far.
