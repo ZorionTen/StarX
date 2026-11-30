@@ -181,6 +181,16 @@ const KEPT: &[&str] = &[
     "VICTORY_WHEEL_SCROLL_INVERT",
     "VICTORY_VEHICLE_AUTO_CENTER",
     "VICTORY_PROMPTS",
+    // (ZX) Instrumentation asked for on the command line (the diag build's
+    // timeline, the per-second thread placement log, the sampling profiler):
+    // read before the title runs, so the sweep must not take them.
+    "VICTORY_TIMELINE",
+    "VICTORY_TIMELINE_AT",
+    "VICTORY_TIMELINE_FRAMES",
+    "VICTORY_TIMELINE_STALL",
+    "VICTORY_CPU_LOG",
+    "VICTORY_ASYNC_LOG",
+    "VICTORY_PROFILE",
 ];
 
 /// A `VICTORY_...` variable (in any case, as Windows reads the names) that is not a kept path.
