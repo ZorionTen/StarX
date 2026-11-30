@@ -173,8 +173,8 @@ impl ResourceDesc {
         });
         // (Victory-Lite port) The pressure step-down: at 90 % of the card's
         // own budget the cap halves, until the pressure passes.
-        if let (Some(c), true) = (cap, pressure_cap_on()) {
-            if cached_vram_percent() >= 90 {
+        if let (Some(c), true) = (cap, Self::pressure_cap_on()) {
+            if Self::cached_vram_percent() >= 90 {
                 cap = Some((c / 2).max(128));
             }
         }
