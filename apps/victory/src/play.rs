@@ -196,6 +196,13 @@ const KEPT: &[&str] = &[
     // frame, every 1.5 s while memory is pressed).
     "VICTORY_SWEEP_AHEAD",
     "VICTORY_SWEEP_EVERY_MS",
+    // (ZX) The copy composition: which ranges the bridge moves, how much and
+    // how often (diagnostics build), the per-method list-call costs, the
+    // memory samples and the streaming/fence traces.
+    "VICTORY_CALL_STATS",
+    "VICTORY_MEMORY_TRACE",
+    "VICTORY_STREAM_LOG",
+    "VICTORY_WALLS_TRACE",
 ];
 
 /// A `VICTORY_...` variable (in any case, as Windows reads the names) that is not a kept path.
