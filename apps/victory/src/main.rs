@@ -592,6 +592,27 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // (ZX) Single instance: a second live game (an F1 restart's orphan, a
+    // device-loss limper, a double-click while one runs) splits the GPU and
+    // the memory budget with the first and poisons both. One runs; the
+    // rest refuse to spawn.
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        // The name as a wide, NUL-terminated literal: "ZX-the-one-instance".
+        const NAME: &[u16] = &[
+            0x5A, 0x58, 0x2D, 0x74, 0x68, 0x65, 0x2D, 0x6F, 0x6E, 0x65, 0x2D, 0x69, 0x6E, 0x73,
+            0x74, 0x61, 0x6E, 0x63, 0x65, 0,
+        ];
+        // SAFETY: a plain call with a literal name; the handle is left
+        // unclosed on purpose (it lives for the process).
+        let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, NAME.as_ptr()) };
+        if !mutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            eprintln!("ZX is already running (an instance holds the game's mutex). Close it first - launch-zx.cmd clears it - or this window was the second.");
+            std::process::exit(2);
+        }
+    }
     #[cfg(windows)]
     match_d3d12_core();
     #[cfg(windows)]
