@@ -1088,11 +1088,13 @@ pub(crate) fn barrier_flush(list: This) {
             // immediate `ResourceBarrier` had. The held descriptions are
             // bitwise copies whose interface pointers are borrowed (never
             // counted, never dropped: the title keeps the resources).
-            let slice = std::slice::from_raw_parts(
-                held.as_ptr()
-                    .cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER>(),
-                held.len(),
-            );
+            let slice = unsafe {
+                std::slice::from_raw_parts(
+                    held.as_ptr()
+                        .cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER>(),
+                    held.len(),
+                )
+            };
             unsafe { crate::barstat::rb(&host.list, slice) };
         }
         held.clear();
