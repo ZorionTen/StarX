@@ -1187,7 +1187,14 @@ fn current_commit_budget(base_workers: usize) -> (usize, bool) {
     );
     #[cfg(not(windows))]
     let (avail_commit, avail_phys) = (None, None);
-    let budget = commit_budget(base_workers, avail_commit, avail_phys, commit_floor_mb());
+    let mut budget = commit_budget(base_workers, avail_commit, avail_phys, commit_floor_mb());
+    // The WDDM shared segment critical (Victory-Lite port): speculative work
+    // pauses and compilation thins out even when the OS commit itself has
+    // room — the shared budget refusing commitments is the same failure by
+    // another door.
+    if budget.1 && crate::residency::shared_critical() {
+        budget = (budget.0.min(2), false);
+    }
     if !budget.1 {
         static WARNED: std::sync::Once = std::sync::Once::new();
         WARNED.call_once(|| {

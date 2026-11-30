@@ -5,7 +5,7 @@
 //! (unless `VICTORY_LATE_WAIT=1`, see [`late`]);
 //! overlap them with per-submission fences once more than clears run.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -858,11 +858,36 @@ fn bury_lag() -> u64 {
     })
 }
 
+/// Emergency WDDM SHARED / commit reclaim when an allocation or command list
+/// hits `E_OUTOFMEMORY` (Victory-Lite port, their host.rs): bury everything
+/// retired so far at once, trim the spare uploads, and let idle host
+/// textures go — then the caller retries once. Throttled so concurrent
+/// callers do not spin.
+pub(crate) fn emergency_reclaim() {
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+    let now = coarse_ms();
+    let last = LAST_MS.load(Ordering::Relaxed);
+    if now < last + 250
+        || LAST_MS
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+    {
+        return;
+    }
+    bury(FINISHED.load(Ordering::Acquire));
+    trim_spare_uploads();
+    crate::shadow::let_go_idle();
+}
+
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
 /// numbers come in order within each thread's shard.
 fn bury(finished: u64) {
     uav_pool::drain_retired_uavs(finished);
-    let finished = finished.saturating_sub(bury_lag());
+    // Shared GPU memory critical (Victory-Lite port): retired buffers go at
+    // once — the lag exists to save trivial drops, and the shared budget
+    // refusing new commitments is not that situation.
+    let lag = if crate::residency::shared_critical() { 0 } else { bury_lag() };
+    let finished = finished.saturating_sub(lag);
     let timing = relay_timing().then(Instant::now);
     let mut done: Vec<(u64, Retired)> = Vec::new();
     let mut lock_time = timing.map(|_| Duration::ZERO);
@@ -10516,7 +10541,7 @@ impl HostList {
         let (allocator, list) = (&*allocator, &*list);
         // SAFETY: the prelude is not executing (every submission is waited
         // for); the textures are live. A fresh allocator is new and empty.
-        let recorded = unsafe {
+        let record = || unsafe {
             (if fresh { Ok(()) } else { allocator.Reset() }).and_then(|()| {
                 list.Reset(allocator, None)?;
                 if !aliasing.is_empty() {
@@ -10545,6 +10570,17 @@ impl HostList {
                 list.Close()
             })
         };
+        let mut recorded = record();
+        // Out of commit or shared GPU memory (Victory-Lite port): reclaim
+        // what can be freed at once and record the prelude again — a scene
+        // transition's burst of work must not end the run (their #4).
+        if let Err(ref e) = recorded
+            && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY
+        {
+            crate::residency::allocation_error(e);
+            emergency_reclaim();
+            recorded = record();
+        }
         if let Err(e) = recorded {
             fail(format_args!("a host state prelude did not record ({e})"));
         }
