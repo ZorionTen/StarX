@@ -1042,6 +1042,62 @@ fn title_wait(this: This, global: bool) {
 }
 
 /// Returns the console's barrier "actions" (none).
+/// (ZX port of Victory-Lite's `VICTORY_JOIN_BARRIERS`) While a thin worker
+/// replays a title list, the translated barriers wait in this thread's
+/// buffer instead of going to the list one call at a time; the replay loop
+/// flushes them at the next non-barrier command, in order, in one call.
+/// The title's 2,667 barrier calls a frame become a few dozen.
+thread_local! {
+    static HELD:
+        std::cell::RefCell<Vec<std::mem::ManuallyDrop<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_BARRIER>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    static REPLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether barrier joining is on (`VICTORY_JOIN_BARRIERS=1`; off by default).
+pub(crate) fn join_barriers() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_JOIN_BARRIERS").is_some_and(|v| v == "1"))
+}
+
+/// Marks this thread as replaying a captured stream (the holding is safe
+/// only there, for the worker sees the commands that follow).
+pub(crate) fn set_replaying(on: bool) {
+    REPLAYING.with(|r| r.set(on));
+}
+
+/// Whether this thread is replaying a captured stream (the thin worker's
+/// translate pass): the only place holding is safe, for the worker sees the
+/// commands that follow.
+pub(crate) fn replaying() -> bool {
+    REPLAYING.with(|r| r.get())
+}
+
+/// The held barriers go to the list now, in one call, in order.
+pub(crate) fn barrier_flush(list: This) {
+    if !join_barriers() {
+        return;
+    }
+    HELD.with(|h| {
+        let mut held = h.borrow_mut();
+        if held.is_empty() {
+            return;
+        }
+        if let Some(host) = host_list(list) {
+            // SAFETY: an open list and live resources — the same the
+            // immediate `ResourceBarrier` had. The held descriptions are
+            // bitwise copies whose interface pointers are borrowed (never
+            // counted, never dropped: the title keeps the resources).
+            let slice = std::slice::from_raw_parts(
+                held.as_ptr().cast::<D3D12_RESOURCE_BARRIER>(),
+                held.len(),
+            );
+            unsafe { crate::barstat::rb(&host.list, slice) };
+        }
+        held.clear();
+    });
+}
+
 extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> u32 {
     #[cfg(windows)]
     if let Some(list) = host_list(this)
@@ -1073,7 +1129,19 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
                 )
             };
             // SAFETY: an open list and live resources.
+        // (ZX port of Victory-Lite's joining): a thin worker replaying
+        // holds the barriers for the loop's flush; the live path and
+        // waits go at once. The descriptions are bitwise copies whose
+        // interface pointers stay borrowed (never counted, never dropped).
+        if join_barriers() && replaying() {
+            HELD.with(|h| {
+                h.borrow_mut().extend(host.iter().map(|b| {
+                    std::mem::ManuallyDrop::new(unsafe { std::ptr::read(b) })
+                }));
+            });
+        } else {
             unsafe { crate::barstat::rb(&list.list, host) };
+        }
         };
         // With `VICTORY_NARROW_BARRIERS` (`legacy`), skip read-only buffer
         // transitions and split-barrier begins, and scope write-involving

@@ -948,11 +948,18 @@ extern "system" fn copy_texture_region_x(
 fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool) {
     let (mut i, mut calls, mut closed) = (0, 0, false);
     let mut skip = left();
-    while i < stream.len() {
-        let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
+    // (ZX, Victory-Lite's joining) This thread replays a captured stream:
+    // the translated barriers hold and join until the next non-barrier
+    // command, which the loop below flushes first, in order.
+    crate::list::set_replaying(true);
+    while i < stream.len() {        let (op, len) = (stream[i] & 0xffff, (stream[i] >> 16) as usize);
         let w = &stream[i + 1..i + 1 + len];
         i += 1 + len;
         calls += 1;
+        if op != BARRIER {
+            // The held barriers go before any other command, in order.
+            crate::list::barrier_flush(list);
+        }
         if calls % 64 == 0 {
             skip = left();
         }
@@ -1034,8 +1041,7 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
                     n as u32,
                     at(w, 1 + RECORD + 2, n),
                 );
-            }
-            CLEAR_DSV => {
+            }            CLEAR_DSV => {
                 super::clear_dsv(
                     list,
                     w[3..].as_ptr() as u64,
@@ -1062,6 +1068,10 @@ fn translate(list: This, stream: &[u64], left: impl Fn() -> bool) -> (u64, bool)
             _ => {}
         }
     }
+    // (ZX) The chunk's end: what was held goes now, in order, and the
+    // thread's replaying mark comes off.
+    crate::list::barrier_flush(list);
+    crate::list::set_replaying(false);
     (calls, closed)
 }
 
