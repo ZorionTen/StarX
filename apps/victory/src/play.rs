@@ -206,6 +206,9 @@ const KEPT: &[&str] = &[
     // (ZX) The relay's shape: where the fetch of read-back pieces is sent
     // (draw queue by default, the copy queue with VICTORY_RELAY_COPY=1).
     "VICTORY_RELAY_COPY",
+    // A landing's read-back (the fetch and merge of what shaders wrote) is
+    // done by the landing after, so the landing thread does not wait on it.
+    "VICTORY_READBACK_LATE",
     "VICTORY_RELAY",
     "VICTORY_LATE_WAIT",
 ];

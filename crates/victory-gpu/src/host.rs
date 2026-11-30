@@ -4207,6 +4207,24 @@ fn relay_copy() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_RELAY_COPY").is_some_and(|v| v == "1"))
 }
 
+/// Whether a landing's read-back (the fetch of the pieces the title wrote in
+/// copies in the card's memory, and the merge of them into title memory) is
+/// done by the landing after, not by the one that took the flights
+/// (`VICTORY_READBACK_LATE=1`; off by default).
+///
+/// Why: the fetch is a round trip of its own (its list is sent, the card runs
+/// it, the fence is signalled, the host wakes), and the thread that lands
+/// flights stood on it mid-landing, with everything that waits for a landing
+/// — the title's fences, its reads of memory flights may write — standing
+/// too. Left to the landing after, the pieces come down while the card is at
+/// the submissions sent meanwhile. The cost is what [`crate::texback`] takes
+/// for granted: what the newest landing's flights wrote is not in title
+/// memory yet, as the console's code reads the frame the GPU has not run.
+fn readback_late() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_READBACK_LATE").is_some_and(|v| v == "1"))
+}
+
 /// Told when something joins [`LINE`], for the thread that lands flights
 /// ([`relay`]); [`LINE_MOVED`] stays the word for the thread that looks at
 /// what queues hold.
@@ -4233,6 +4251,13 @@ static RELAY_STATS: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atom
 /// Waits for landings given up with the line empty ([`relay_wait`]), since
 /// the start.
 static RELAY_IDLE_WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// With [`readback_late`], since the last frame-rate line: read-backs the
+/// landing after did, the microseconds they had waited for it in all, and the
+/// longest one waited (the mean hides bursts, and the bound is best-effort:
+/// a landing that takes a new batch before the old one is applied moves the
+/// work on, not off).
+static DEFERRED_READBACKS: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// Of the line's things in order (a flight: the value signalled on the
 /// host's fence behind it; a write or a signal behind a flight: `None`):
@@ -4705,6 +4730,19 @@ enum Late {
     Signal(crate::fence::FenceRef, u64),
 }
 
+/// With [`readback_late`]: what a landing took and did not do yet — its
+/// flights, their read-backs and what followed them — for the landing after
+/// to do first. Made and taken by the thread that lands flights alone.
+struct LateReadback {
+    items: Vec<Late>,
+    /// The title memory the flights in `items` may write (joined): out of the
+    /// line's `written`, as a read need not wait for the newest landing
+    /// ([`readback_settled`]), but a page remap does ([`land_before_remap`]).
+    written: Vec<(usize, usize)>,
+    /// When it was taken: how long it waited for the landing after.
+    at: std::time::Instant,
+}
+
 struct Line {
     line: Vec<Late>,
     /// The title memory the flights' shaders and texture readbacks may write
@@ -4736,6 +4774,8 @@ struct Line {
     /// landing under way took ([`settle_unlocked`]).
     landed_items: u64,
     taking: u64,
+    /// With [`readback_late`]: what the last landing left for the one after.
+    deferred: Option<LateReadback>,
 }
 
 // SAFETY: D3D12 objects (free-threaded) and host lists nothing records
@@ -4755,6 +4795,7 @@ static LINE: Mutex<Line> = Mutex::new(Line {
     landing: Vec::new(),
     landed_items: 0,
     taking: 0,
+    deferred: None,
 });
 /// Told when a flight joins [`LINE`] or it is poked.
 static LINE_MOVED: std::sync::Condvar = std::sync::Condvar::new();
@@ -4788,6 +4829,18 @@ impl Line {
             join_ranges(&mut self.narrow, more);
         }
     }
+}
+
+/// With [`readback_late`]: whether no read-back waits to be done. A title
+/// read sees what a landing's flights wrote once the landing after has
+/// applied it — as the console's code sees the frame the GPU has not run —
+/// and waits for that much. The bound is best-effort, not a promise: the
+/// landing after applies the last batch it took, so under back-to-back
+/// landable bursts the work can move on one landing at a time; the age the
+/// stat line prints (mean and longest) is how that is watched. Off the
+/// switch, reads wait as they did (nothing is ever deferred).
+fn readback_settled(line: &Line) -> bool {
+    !readback_late() || line.deferred.is_none()
 }
 
 /// Why flights were settled ([`LATE_STATS`]' places from 2 on).
@@ -4871,8 +4924,9 @@ fn flying() -> bool {
         return false;
     }
     let line = line();
-    // (With the relay: also while flights are being landed.)
-    line.settling || line.line.iter().any(|l| matches!(l, Late::Run(_)))
+    // (With the relay: also while flights are being landed, and while a
+    // landing's read-back waits for the next one, [`readback_late`].)
+    line.settling || line.deferred.is_some() || line.line.iter().any(|l| matches!(l, Late::Run(_)))
 }
 
 /// With flights in the air ([`late`]): why `runs` cannot be prepared
@@ -5427,9 +5481,16 @@ pub(crate) fn late_met_known(wait: &crate::list::ValueWait) -> Option<bool> {
         if line.line.is_empty() && line.in_hand.is_empty() {
             return Some(false);
         }
-        let mut unsure = touches(&line.written, address, address + bytes);
+        let mut unsure = touches(&line.written, address, address + bytes)
+            // (With the relay: the writes of a landing already taken, whose
+            // read-back waits for the landing after; they are about to land,
+            // so a value there is met, not missed.)
+            || line.deferred.as_ref().is_some_and(|d| touches(&d.written, address, address + bytes));
         // (With the relay: first the writes of flights being landed.)
         let writes = line.in_hand.iter().map(|(at, what, n)| (at, what, n)).chain(line.line.iter().filter_map(|item| match item {
+            Late::Write(at, what, n) => Some((at, what, n)),
+            _ => None,
+        })).chain(line.deferred.iter().flat_map(|d| d.items.iter()).filter_map(|item| match item {
             Late::Write(at, what, n) => Some((at, what, n)),
             _ => None,
         }));
@@ -5500,7 +5561,7 @@ pub(crate) fn settle_now(why: usize) {
             let line = line();
             line.landed_items + line.taking + line.line.len() as u64
         };
-        relay_wait(why, |line| line.landed_items >= mark);
+        relay_wait(why, |line| line.landed_items >= mark && readback_settled(line));
         return;
     }
     let mut submitted = host.submitted.lock().unwrap_or_else(|e| e.into_inner());
@@ -5548,7 +5609,9 @@ pub(crate) fn land_before_remap(address: u64, len: u64) {
     let (from, to) = (address as usize, address.saturating_add(len) as usize);
     let pending = {
         let line = line();
-        line.settling || touches(&line.written, from, to)
+        line.settling
+            || touches(&line.written, from, to)
+            || line.deferred.as_ref().is_some_and(|d| touches(&d.written, from, to))
     };
     if !pending {
         return;
@@ -5557,8 +5620,9 @@ pub(crate) fn land_before_remap(address: u64, len: u64) {
     if relay() {
         // Only until the flights that may write there have landed (the
         // thread that lands them works `written` out anew from those still
-        // in the air).
-        relay_wait(WHY_SYNC, |line| !line.settling && !touches(&line.written, from, to));
+        // in the air), and any read-back left for the next landing is done
+        // (it may write there too).
+        relay_wait(WHY_SYNC, |line| readback_settled(line) && !line.settling && !touches(&line.written, from, to));
     } else {
         settle_now(WHY_SYNC);
     }
@@ -5759,7 +5823,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
         // Nothing left to land: no landing would wake this again (a range
         // still pending that no flight in the line holds). The caller
         // falls back to its own settle.
-        if line.line.is_empty() && !line.settling {
+        if line.line.is_empty() && !line.settling && line.deferred.is_none() {
             static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             RELAY_IDLE_WAITS.fetch_add(1, Ordering::Relaxed);
             if !SAID.swap(true, Ordering::Relaxed) {
@@ -6023,7 +6087,13 @@ fn relay_worker() {
         let next = {
             let mut line = line();
             loop {
-                if line.line.is_empty() {
+                // With [`readback_late`], a read-back the last landing left
+                // is done when nothing else is landable and the thread would
+                // wait: its flight's copy-back's fence completed already (it
+                // landed), so nothing is waited for, and nothing is left for
+                // a read to find out of title memory.
+                let flush = line.deferred.is_some();
+                if line.line.is_empty() && !flush {
                     line = RELAY_MOVED.wait(line).unwrap_or_else(|e| e.into_inner());
                     continue;
                 }
@@ -6038,23 +6108,33 @@ fn relay_worker() {
                 // SAFETY: a plain query.
                 let completed = unsafe { host.fence.GetCompletedValue() };
                 let n = landable(&fences, completed);
-                if n == 0 {
+                if n == 0 && !flush {
                     // The first thing is a flight the card has not run.
                     break Err(fences[0].unwrap_or(0));
                 }
                 line.settling = true;
                 let items: Vec<Late> = line.line.drain(..n).collect();
                 line.taking = n as u64;
-                line.in_hand = items
-                    .iter()
-                    .filter_map(|l| match l {
-                        Late::Write(at, what, bytes) => Some((*at, *what, *bytes)),
-                        _ => None,
-                    })
-                    .collect();
-                if card_steps::stage() > 0 {
-                    line.landing = card_steps::writers(&items);
-                }
+                // With [`readback_late`] what is landed here is what the
+                // landing before took, and what this one took is not done
+                // until the next: what is in hand is that, not this.
+                let (writes, landing) = {
+                    let applied: &[Late] = match (readback_late(), &line.deferred) {
+                        (true, before) => before.as_ref().map_or(&[][..], |before| &before.items),
+                        (false, _) => &items,
+                    };
+                    let writes = applied
+                        .iter()
+                        .filter_map(|l| match l {
+                            Late::Write(at, what, bytes) => Some((*at, *what, *bytes)),
+                            _ => None,
+                        })
+                        .collect();
+                    let landing = if card_steps::stage() > 0 { card_steps::writers(applied) } else { Vec::new() };
+                    (writes, landing)
+                };
+                line.in_hand = writes;
+                line.landing = landing;
                 break Ok(items);
             }
         };
@@ -6280,6 +6360,17 @@ fn late_line(frames: f64) {
         let idle = RELAY_IDLE_WAITS.load(Ordering::Relaxed);
         if idle > 0 {
             tracing::info!("waits for landings given up with nothing left to land: {idle} since the start");
+        }
+        if readback_late() {
+            let d: Vec<f64> = DEFERRED_READBACKS.iter().map(|d| d.swap(0, Ordering::Relaxed) as f64).collect();
+            if d[0] > 0.0 {
+                tracing::info!(
+                    "read-backs done by the landing after (VICTORY_READBACK_LATE=1), per frame: {:.1}, {:.2} ms old when done on average, {:.2} ms the oldest",
+                    d[0] / frames,
+                    d[1] / 1000.0 / d[0],
+                    d[2] / 1000.0,
+                );
+            }
         }
         if send::own() {
             let private_mib = crate::shadow::PRIVATE_CPU_BYTES.load(Ordering::Relaxed) >> 20;
@@ -8005,10 +8096,41 @@ impl Host {
     /// then, in the line's order, each flight's read-backs, its
     /// bottom-of-pipe writes and the fence signals behind it. Title memory
     /// is complete before the title is told anything.
+    ///
+    /// With [`readback_late`], `items` are instead what the landing before
+    /// took, and what this one took is left for the next: the fetch, its
+    /// wait and the merge happen one landing later, and so do the read-backs
+    /// and signals behind them, so a flight's fence is still only signalled
+    /// once its bytes are in title memory.
     fn relay_land(&self, mut items: Vec<Late>, fetch: &mut Option<RelayFetch>) {
         let landing = std::time::Instant::now();
         let trace = relay_timing();
         let mut fetch_fence_time = Duration::ZERO;
+        // What the landing before took, to be done here; and what this one
+        // took, to be done by the landing after.
+        let mut left: Vec<Late> = Vec::new();
+        let mut left_written: Vec<(usize, usize)> = Vec::new();
+        if readback_late() {
+            left = std::mem::take(&mut items);
+            if let Some(before) = line().deferred.take() {
+                DEFERRED_READBACKS[0].fetch_add(1, Ordering::Relaxed);
+                let waited = before.at.elapsed().as_micros() as u64;
+                DEFERRED_READBACKS[1].fetch_add(waited, Ordering::Relaxed);
+                DEFERRED_READBACKS[2].fetch_max(waited, Ordering::Relaxed);
+                items = before.items;
+            }
+            join_ranges(
+                &mut left_written,
+                left.iter()
+                    .filter_map(|l| match l {
+                        Late::Run(flight) => Some(flight),
+                        _ => None,
+                    })
+                    .flat_map(|f| {
+                        f.back.iter().flat_map(|(_, ranges)| ranges.iter().copied()).chain(f.texture_back_ranges.iter().copied())
+                    }),
+            );
+        }
         let item_count = items.len();
         let mut stage = crate::timeline::span("landing: what is to be looked through");
         {
@@ -8141,6 +8263,7 @@ impl Host {
                 landing,
                 landed_items,
                 taking,
+                deferred,
                 ..
             } = &mut *line;
             kept.extend(landed);
@@ -8175,6 +8298,14 @@ impl Host {
             join_ranges(written, ranges);
             join_ranges(narrow, narrowed);
             *settling = false;
+            // With [`readback_late`], what this landing took is for the next
+            // one: its ranges stay out of `written`, so a read need not wait
+            // for them, and no longer than the landing after is one old.
+            *deferred = if left.is_empty() {
+                None
+            } else {
+                Some(LateReadback { items: left, written: left_written, at: Instant::now() })
+            };
             // The landed lists are reset, and what queues hold looked at,
             // by the helper thread (they take locks a waiter may hold).
             *poke = true;
@@ -8639,7 +8770,7 @@ impl Host {
             // nothing is being landed. Every point that settled before
             // comes here, so each still sees title memory, fences and
             // bottom-of-pipe values as after a settle.
-            relay_wait(why, |line| line.line.is_empty() && !line.settling);
+            relay_wait(why, |line| line.line.is_empty() && !line.settling && readback_settled(line));
             return;
         }
         let was_working = working(true);
@@ -8928,8 +9059,13 @@ impl Host {
             } else if relay_exact() && why == WHY_READ {
                 // Only until the flights that may write what is read have
                 // landed: their copy-back's end, not the card's other work.
+                // With [`readback_late`] a flight's copy-back is the landing
+                // after's, so what is waited for is that the read-back left
+                // by the landing before is done — never more than that.
                 relay_wait(why, |line| {
-                    blocked_by(line.blocking(), runs, false).is_none() && !card_steps::copied_read(&card_steps::copies(line), runs)
+                    readback_settled(line)
+                        && blocked_by(line.blocking(), runs, false).is_none()
+                        && !card_steps::copied_read(&card_steps::copies(line), runs)
                 });
             } else {
                 self.settle(&mut submitted, why);
