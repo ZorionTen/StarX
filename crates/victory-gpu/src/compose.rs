@@ -22,6 +22,25 @@ pub(crate) fn shadow_lift() -> f32 {
         .clamp(0.0, 0.3)
 }
 
+/// (Victory-Lite port) 5-tap Contrast Adaptive Sharpening of the 3D scene,
+/// 0.0..=1.0 (`VICTORY_SHARPEN`; off when unset or 0). With a tiny internal
+/// render (ultra performance) the upscale reads as haze: the sharpening
+/// gives the edges back. The interface plane is never touched.
+pub(crate) fn sharpen() -> f32 {
+    static SHARP: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *SHARP.get_or_init(|| {
+        let s = std::env::var("VICTORY_SHARPEN")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(0.0, |v| v.clamp(0.0, 1.0));
+        if s > 0.0 {
+            tracing::warn!(sharpen = s, "scene CAS sharpening active in display composer (VICTORY_SHARPEN)");
+        }
+        s
+    })
+}
+
 /// Where a plane is shown: its source rectangle (pixels of its texture,
 /// left, top, right, bottom; `None`: all of it) and its place on the screen
 /// (fractions of it, the same order; `None`: all of it), as
@@ -54,17 +73,17 @@ impl Placement {
 
 /// Root constants: each plane's source and place (8 each), whether there
 /// is a second plane, then the shadow lift.
-const CONSTANTS: u32 = 18;
+const CONSTANTS: u32 = 19;
 
 const SOURCE: &str = r#"
-#define RS "RootConstants(num32BitConstants=18, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
+#define RS "RootConstants(num32BitConstants=19, b0, visibility=SHADER_VISIBILITY_PIXEL), DescriptorTable(SRV(t0, numDescriptors=2), visibility=SHADER_VISIBILITY_PIXEL), StaticSampler(s0, filter=FILTER_MIN_MAG_MIP_LINEAR, addressU=TEXTURE_ADDRESS_CLAMP, addressV=TEXTURE_ADDRESS_CLAMP)"
 Texture2D<float4> scene : register(t0);
 Texture2D<float4> over : register(t1);
 SamplerState smooth_ : register(s0);
 cbuffer Planes : register(b0) {
     float4 scene_source; float4 scene_place;
     float4 over_source; float4 over_place;
-    uint has_over; float shadow_lift;
+    uint has_over; float shadow_lift; float sharpen;
 };
 struct V { float4 at : SV_Position; float2 uv : TEXCOORD0; };
 [RootSignature(RS)]
@@ -95,7 +114,34 @@ float3 clean(float3 x) {
     return float3(clean1(x.r), clean1(x.g), clean1(x.b));
 }
 float4 ps(V v) : SV_Target {
-    float4 s = plane(scene, scene_source, scene_place, v.uv);
+    float2 f = (v.uv - scene_place.xy) / (scene_place.zw - scene_place.xy);
+    float4 s = 0;
+    bool inside = !(any(f < 0) || any(f > 1));
+    float3 c = 0;
+    float2 px = float2(0, 0);
+    if (inside) {
+        // The scene's own texel at this pixel, for the sharpening taps.
+        float2 suv = lerp(scene_source.xy, scene_source.zw, f);
+        uint sw, sh;
+        scene.GetDimensions(sw, sh);
+        px = (sw > 1 && sh > 1) ? float2(1.0 / sw, 1.0 / sh) : float2(0, 0);
+        c = scene.SampleLevel(smooth_, suv, 0).rgb;
+        if (sharpen > 0.0 && px.x > 0.0) {
+            // (Victory-Lite port) 5-tap Contrast Adaptive Sharpening of the
+            // 3D scene: with a tiny internal render (ultra performance) the
+            // upscale reads as haze; the sharpening gives the edges back.
+            float3 n = scene.SampleLevel(smooth_, suv + float2(0.0, -px.y), 0).rgb;
+            float3 so = scene.SampleLevel(smooth_, suv + float2(0.0, px.y), 0).rgb;
+            float3 e = scene.SampleLevel(smooth_, suv + float2(px.x, 0.0), 0).rgb;
+            float3 w = scene.SampleLevel(smooth_, suv + float2(-px.x, 0.0), 0).rgb;
+            float3 mn = min(c, min(min(n, so), min(e, w)));
+            float3 mx = max(c, max(max(n, so), max(e, w)));
+            float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 1e-4)));
+            float3 weight = amp * (-sharpen * 0.2);
+            c = saturate((c + (n + so + e + w) * weight) / (1.0 + 4.0 * weight));
+        }
+    }
+    s.rgb = c;
     // Preserve bright and saturated highlights. The overlay is blended only
     // afterwards, so opaque phone/interface pixels retain their own colour.
     float dark = saturate(1.0 - 2.0 * max(s.r, max(s.g, s.b)));
@@ -240,6 +286,7 @@ impl Composer {
         }
         constants[16] = u32::from(overlay.is_some());
         constants[17] = shadow_lift().to_bits();
+        constants[18] = sharpen().to_bits();
         while self.views.len() <= slot {
             let heap = unsafe {
                 host.device
@@ -475,6 +522,7 @@ mod tests {
                 }
                 constants[16] = 1;
                 constants[17] = lift.to_bits();
+                constants[18] = sharpen().to_bits();
                 l.SetGraphicsRoot32BitConstants(0, CONSTANTS, constants.as_ptr().cast(), 0);
                 l.SetGraphicsRootDescriptorTable(1, views.GetGPUDescriptorHandleForHeapStart());
                 l.IASetPrimitiveTopology(
