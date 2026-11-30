@@ -165,3 +165,96 @@ and 2026-12-01 00:05 (release build, `SWEEP_AHEAD` + `RELAY_COPY`), both about 1
 minutes into play, both immediately after a dense stretch. Not attributable to a
 single switch. Next occurrence: run with `VICTORY_D3D12_DEBUG=1`, which names the
 offending command.
+
+---
+
+# 2026-12-01 (night) — why the copy-back costs 18 ms, and three follow-ups
+
+Work done without a build to test: the anatomy of the copy-back, the texture
+re-upload churn, and the crash correlation. No behaviour changed, nothing deployed.
+
+## The copy-back is two round trips, not one
+
+`relay_card_back` (`host.rs:7690`) does not queue behind the frame's lists: it is
+called *after* the frame's fence has completed (`relay_worker` `host.rs:6039-6062`).
+The 18 ms is the price of a two-hop protocol:
+
+1. **Hop 1 — the compare.** The frame's own submission carries the compare dispatch
+   *after* its lists (`host.rs:9137-9177`, `8548-8550`). Its shader writes one dword
+   per piece, odd where the piece differs (`host.rs:3545`).
+2. **The CPU reads those dwords** from mapped memory at landing (`host.rs:7699-7717`)
+   and builds the fetch list from them (`plan.picked_found`, `plan.lazy_found`,
+   `collect_flagged_range`).
+3. **Hop 2 — the fetch.** That small list is executed (`host.rs:7886`), a fence is
+   signalled, and the thread blocks: `WaitForSingleObject(event, INFINITE)`
+   (`host.rs:7853`). Only then do the bytes land in title memory.
+
+So ~2 × GPU round-trip per frame, plus the CPU marshalling in between. Moving the
+fetch to the copy queue (`VICTORY_RELAY_COPY=1`) changes neither hop and measured
+18.5 against 18.0 ms.
+
+**The candidate change**: remove hop 1's serialisation by having the compare pass
+*compact* the differing pieces into a linear read-back buffer on the card in the same
+submission (an append counter plus a gather copy), so landing is a single copy of a
+packed buffer instead of "read the dwords, build a list, submit, wait". This is the
+GPU-driven-readback pattern; it needs a shader change, a persistent read-back ring,
+and the merge path to accept packed pieces. Not attempted tonight — it is a
+correctness-risky change and wants a `reviewer` pass and a playtest.
+
+**Or defer a frame**: `texback.rs:20-23` already documents the console-faithful
+answer for texture read-backs — *"a title read in between sees the frame before, as
+it would before the console's GPU has run"*. Doing the same for buffer read-backs
+would remove the wait entirely, at the cost of one frame of staleness. This one is a
+decision, not a discovery: it is what the console does.
+
+## Why textures re-upload 16.9 GB in one session
+
+`uploaded` counts upload *events*, and a slot is queued again whenever any of five
+things happens (`draw.rs:4230-4711`):
+
+1. **Fingerprint recheck** — the title writes a texture's memory after its view
+   (no descriptor write), so the heap pass re-looks at 4/12/40/120/400 frames and
+   re-uploads when the print changed (`draw.rs:4289-4330`, `VICTORY_HEAP_RECHECK`).
+2. **Partial mapping** — the upload was short of the mapping, re-queued when the
+   rest arrives (`draw.rs:4357-4367`, `TextureQueue::partly`).
+3. **Slot rewritten with another view** — `note_buffer_inner` makes overlapping
+   views stale (`descriptor/host.rs:4743-4765`); 352k such rewrites in one session
+   in the release run.
+4. **Mapping events under a live view** — `texture_slots_remapped` (`draw.rs:4099`).
+5. **Eviction** — `VICTORY_SLOT_EVICT=1` lets host copies go under pressure and the
+   next draw re-uploads (`resource.rs:3485`), and unmapped placed memory makes a
+   slot go neutral for `VICTORY_TEXTURE_AWAY_MS` (default 3000).
+
+In the release run just before the crash: **“a texture already on the card is
+brought up to date although the card has no room for new ones” — 188,000 times**,
+with 11,048 MB of an 11,164 MB budget in use. So under pressure the layer is
+re-uploading into a full card: the churn and the pressure are the same problem.
+
+## The crash correlates with the card being full
+
+| | diag run | release run |
+|---|---|---|
+| VRAM at failure | 8,874 / 11,120 MB (80%) | **11,048 / 11,164 MB (99%)** |
+| committed | 25.6 GB | 28.4 GB |
+| last activity | decoration-bake refresh, frame 3656 | texture “no room”, 18 ms before |
+| `replacement stream` in the last 60 s | 0 | 0 |
+| lines after the error | none | none |
+
+`VICTORY_REPLACE_STREAMS` is **not** implicated: the substituted bytes live in a
+`LazyLock` static that is never re-mapped or freed and are only `copy_from_slice`d
+into title memory (`dstorage.rs:2108-2228`); no `CopyBufferRegion` or view creation
+sees that pointer.
+
+The pattern instead: a command list fails to close with an invalid command while the
+card is at ~99% and the layer is re-uploading into it, i.e. suspiciously like a
+resource that failed to be made and reached a recorded command. Two runs, two
+builds, same shape. To pin it: `VICTORY_D3D12_DEBUG=1` (names the command), and an
+A/B with the card kept away from 99% (lower `VICTORY_TEXTURE_ROOM_PERCENT`,
+`VICTORY_CARD_ROOM_FOR_TARGETS_MB`, or `VICTORY_SLOT_EVICT=0`).
+
+## Order for tomorrow
+
+1. Crash run with `VICTORY_D3D12_DEBUG=1` (launcher line prepared, commented).
+2. Crash A/B with the card kept to ~90% (same launcher block).
+3. Then the copy-back decision: GPU-side compaction (correct, expensive) or the
+   console's one-frame-old read-back (cheap, faithful, changes what the title sees).
