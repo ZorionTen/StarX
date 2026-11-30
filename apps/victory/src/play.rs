@@ -191,6 +191,11 @@ const KEPT: &[&str] = &[
     "VICTORY_CPU_LOG",
     "VICTORY_ASYNC_LOG",
     "VICTORY_PROFILE",
+    // (ZX) The sweep's pace and its ahead-of-flights mode: the sweep is what
+    // stood the submitting thread until the card was at rest (48-100 ms of a
+    // frame, every 1.5 s while memory is pressed).
+    "VICTORY_SWEEP_AHEAD",
+    "VICTORY_SWEEP_EVERY_MS",
 ];
 
 /// A `VICTORY_...` variable (in any case, as Windows reads the names) that is not a kept path.
