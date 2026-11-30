@@ -26,7 +26,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::FromRawHandle;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
@@ -2099,6 +2099,64 @@ extern "system" fn query1(this: QueueRef, out: *mut u8) {
     }
 }
 
+/// (ZX port of Neptune's `VICTORY_REPLACE_STREAMS`): `archive@offset=path`
+/// entries separated by `;`, e.g.
+/// `data.rpf@293433344=D:\mods\input_icons_kbm.gfx`. Read once; an entry
+/// that does not parse or whose file cannot be read is reported and skipped.
+/// The named file's bytes serve the stream instead of the archive's — the
+/// keyboard prompt icons are put into the title this way.
+struct Replacement {
+    archive: String,
+    offset: u64,
+    bytes: Vec<u8>,
+    served: AtomicBool,
+}
+
+static REPLACEMENTS: LazyLock<Vec<Replacement>> = LazyLock::new(load_replacements);
+
+fn load_replacements() -> Vec<Replacement> {
+    let Some(spec) = std::env::var_os("VICTORY_REPLACE_STREAMS") else {
+        return Vec::new();
+    };
+    let spec = spec.to_string_lossy().into_owned();
+    let mut table = Vec::new();
+    for entry in spec.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+        let parsed = entry.split_once('=').and_then(|(key, path)| {
+            let (archive, offset) = key.split_once('@')?;
+            Some((
+                archive.trim().to_ascii_lowercase(),
+                offset.trim().parse::<u64>().ok()?,
+                path.trim(),
+            ))
+        });
+        let Some((archive, offset, path)) = parsed else {
+            tracing::warn!(entry, "dstorage: a replacement entry is not archive@offset=path");
+            continue;
+        };
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                tracing::info!(archive, offset, path, size = bytes.len(), "dstorage: replacement stream loaded");
+                table.push(Replacement { archive, offset, bytes, served: AtomicBool::new(false) });
+            }
+            Err(error) => tracing::warn!(path, %error, "dstorage: a replacement file cannot be read"),
+        }
+    }
+    table
+}
+
+/// The replacement for the stream at `offset` of the archive `path` names,
+/// if the user named one. Matched by the archive's file name.
+fn replacement(path: &str, offset: u64) -> Option<&'static [u8]> {
+    let name = std::path::Path::new(path).file_name()?.to_string_lossy().to_ascii_lowercase();
+    let r = REPLACEMENTS
+        .iter()
+        .find(|r| r.offset == offset && r.archive == name)?;
+    if !r.served.swap(true, Ordering::Relaxed) {
+        tracing::info!(archive = r.archive, offset, size = r.bytes.len(), "dstorage: replacement stream served");
+    }
+    Some(&r.bytes)
+}
+
 /// Reads, inflates and/or unpacks, and writes one request.
 fn execute(request: &Request) -> Result<(), HRESULT> {
     let options = request.options;
@@ -2134,6 +2192,28 @@ fn execute(request: &Request) -> Result<(), HRESULT> {
             .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
+    // (ZX port of Neptune's VICTORY_REPLACE_STREAMS): the user's file serves
+    // the uncompressed stream instead of the archive's — the keyboard prompt
+    // icons arrive here.
+    if options & ZLIB != 0 && bc == 0 && options & MEMORY_SOURCE == 0
+        && let Some(bytes) = replacement(source_path(request), request.offset)
+    {
+        if bytes.len() <= size {
+            let n = bytes.len();
+            return into_destination(request, size, |out| {
+                out[..n].copy_from_slice(bytes);
+                out[n..].fill(0);
+                Ok(out.len())
+            })
+            .map_err(|hr| fail(hr, "a replacement stream"));
+        }
+        tracing::warn!(
+            offset = request.offset,
+            replacement = bytes.len(),
+            destination_size = size,
+            "dstorage: a replacement stream is larger than the destination and was not served"
+        );
+    }
     let source = read_source(request).map_err(|hr| fail(hr, "reading the source"))?;
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
