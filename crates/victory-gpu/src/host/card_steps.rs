@@ -560,7 +560,7 @@ static COPIED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::A
 
 /// What a step of a submission does to title memory, as the plan sees it.
 /// `asked`: flights in the air stop it from being done on the CPU now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Does {
     Copy { dst: usize, src: usize, len: usize, asked: bool },
     /// `to`: its memory can be given the bytes on the card; `slot`: through a
@@ -1106,7 +1106,13 @@ static POOL: Mutex<Vec<Own>> = Mutex::new(Vec::new());
 /// Since the last frame-rate line: fills and copies done on the card, their
 /// bytes, submissions that waited instead, refused by a check, and fills that read where a
 /// copy at its place ahead of them takes its bytes from ([`read_behind_placed`]).
-static DONE: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+static DONE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::AtomicU64::new(0) }; 6];
+
+/// (ZX) The plain plan's cache: the last `(does-hash + stage, plan)` — the
+/// title's steady-state recording repeats, and the same key replays the
+/// plan instead of re-planning thousands of steps.
+static PLAN_CACHE: std::sync::Mutex<Option<(u64, Vec<(usize, u32)>)>> =
+    std::sync::Mutex::new(None);
 
 /// Since the last frame-rate line: copies into the buffer between (the spans
 /// of [`lay_out`]).
@@ -1541,8 +1547,39 @@ impl Host {
             return Err(PLACED_READER);
         }
         let mut served = Vec::new();
-        let chosen = plan_with(&does, stage(), placed_order() || by_source || serve, serve, &mut None, &mut served)?;
-        // Every fill of the submission, taken or not: one done on the CPU is
+        // (ZX) The plan cache: the title's recording is the same frame after
+        // frame in steady state — the same thousands of fills and copies —
+        // and the plain plan is a pure function of the `does` list and the
+        // stage. Hash them; the same key replays the cached plan and the
+        // planner's sorting of thousands of steps (tens of ms of the
+        // submitting thread) falls away. Anything but the plain shape (a
+        // forward, a later, a served placement) plans as before: their
+        // inputs include flight state the cache must not assume.
+        let plain = forwards.is_empty() && !later && !serve && !by_source;
+        let key = if plain {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = crate::host::AddressHash::default();
+            stage().hash(&mut hasher);
+            does.hash(&mut hasher);
+            hasher.finish()
+        } else {
+            0
+        };
+        let chosen = if let Some(cached) = PLAN_CACHE.lock().unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, plan)| plan.clone())
+            .filter(|_| key != 0)
+        {
+            DONE[5].fetch_add(1, Ordering::Relaxed);
+            cached
+        } else {
+            let plan = plan_with(&does, stage(), placed_order() || by_source || serve, serve, &mut None, &mut served)?;
+            if plain && key != 0 {
+                *PLAN_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, plan.clone()));
+            }
+            plan
+        };        // Every fill of the submission, taken or not: one done on the CPU is
         // done now too, not after the wait ([`late`]).
         let mut learned = Vec::new();
         if late::on() {
