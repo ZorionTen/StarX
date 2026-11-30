@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use victory_loader::callhook::{self, Regs};
 
@@ -106,6 +106,32 @@ fn env_auto_center_disabled() -> bool {
 /// Returns `true` when vehicle camera auto-centering is bypassed (the default).
 pub fn vehicle_auto_center_disabled() -> bool {
     AUTO_CENTER_DISABLED.load(Ordering::Relaxed)
+}
+
+/// (ZX) The mouse moved within this window (ms): auto-centering stays
+/// bypassed for so long after the last mouse motion, so raw-input aiming
+/// is not fought by the camera; a controller driving with the mouse at
+/// rest gets the title's auto-center back.
+const MOUSE_ACTIVE_MS: u64 = 150;
+static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
+
+/// (ZX) Milliseconds from the system's tick, for the mouse-activity window.
+fn coarse_ms() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    // SAFETY: a plain call that fills nothing.
+    unsafe { GetTickCount64() }
+}
+
+/// Notes a raw mouse motion (called from the raw-input path).
+pub fn note_mouse_motion() {
+    LAST_MOUSE_MS.store(coarse_ms(), Ordering::Relaxed);
+}
+
+/// Whether the mouse moved within [`MOUSE_ACTIVE_MS`] — and so the vehicle
+/// camera's auto-center should stay bypassed.
+fn mouse_moved_recently() -> bool {
+    LAST_MOUSE_MS.load(Ordering::Relaxed) != 0
+        && coarse_ms().saturating_sub(LAST_MOUSE_MS.load(Ordering::Relaxed)) <= MOUSE_ACTIVE_MS
 }
 
 /// Re-reads `VICTORY_VEHICLE_AUTO_CENTER` into the fast atomic flag (called when
@@ -267,7 +293,10 @@ unsafe fn apply_auto_center_hold(ac: u64, cur_h: f32, cur_p: f32) {
 unsafe extern "C" fn auto_center_before(regs: *mut Regs) {
     // SAFETY: `callhook`'s saved volatile registers and stack return slot.
     let regs = unsafe { &mut *regs };
+    // (ZX) The bypass is for the mouse: with the mouse idle (a controller
+    // driving), the title's auto-center runs.
     if !vehicle_auto_center_disabled()
+        || !mouse_moved_recently()
         || (regs.rdx & 0xff) != 0
         || vehicle_seat() == VehicleSeat::None
     {

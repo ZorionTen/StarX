@@ -2301,6 +2301,9 @@ pub fn on_raw_input(hwnd: windows_sys::Win32::Foundation::HWND, lparam: isize) {
     if !mouse_captured() {
         return;
     }
+    // (ZX) Marks the mouse active: the vehicle camera's auto-center stays
+    // bypassed for a moment after the last motion ([`mousehook::note_mouse_motion`]).
+    crate::mousehook::note_mouse_motion();
     let mut buf = [0u64; 8];
     let mut size = size_of_val(&buf) as u32;
     let handle = lparam as HRAWINPUT;
