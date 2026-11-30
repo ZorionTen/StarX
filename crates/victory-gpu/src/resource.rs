@@ -101,6 +101,33 @@ pub(crate) struct ResourceDesc {
 
 #[cfg(windows)]
 impl ResourceDesc {
+    /// (Victory-Lite port) The card's own memory in use, percent of budget,
+    /// read at most every 250 ms.
+    fn cached_vram_percent() -> u64 {
+        use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+        static LAST_TENTH: AtomicU64 = AtomicU64::new(0);
+        static LAST_PCT: AtomicU64 = AtomicU64::new(0);
+        let slot = crate::host::coarse_ms() / 250 + 1;
+        if LAST_TENTH.load(Relaxed) == slot {
+            return LAST_PCT.load(Relaxed);
+        }
+        LAST_TENTH.store(slot, Relaxed);
+        let pct = crate::host::host()
+            .and_then(|h| h.video_memory())
+            .map_or(0, |[budget, used, ..]| {
+                if budget == 0 { 0 } else { (u128::from(used) * 100 / u128::from(budget)) as u64 }
+            });
+        LAST_PCT.store(pct, Relaxed);
+        pct
+    }
+
+    /// Whether `VICTORY_TEXTURE_PRESSURE_CAP=1` dynamically halves the world
+    /// BC mip cap while the card's own memory runs at 90 % of budget.
+    fn pressure_cap_on() -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_PRESSURE_CAP").is_some_and(|v| v == "1"))
+    }
+
     /// The texture of this one's levels from `base` on.
     fn levels_from(&self, base: u32) -> ResourceDesc {
         let mut d = *self;
@@ -122,14 +149,18 @@ impl ResourceDesc {
     /// The lowest mip index of this texture the mip cap allows: top mips of
     /// BC world textures are skipped, halving their memory per cap halving
     /// (`VICTORY_TEXTURE_MAX_DIM` / `_AUX` / `_DROP_MIPS`; ported from
-    /// Victory-Lite). Off without the switches.
+    /// Victory-Lite). Off without the switches. With
+    /// `VICTORY_TEXTURE_PRESSURE_CAP=1` the cap halves itself while the
+    /// card's own memory runs at 90 % of budget — sharp when there is
+    /// room, small when it matters.
     fn capped_world_mip(&self) -> u32 {
+        static REPORTED: std::sync::Once = const { std::sync::Once::new() };
         let max_dim: Option<u32> = std::env::var("VICTORY_TEXTURE_MAX_DIM")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
             .filter(|&v| v > 0)
             .map(|v| v.max(64));
-        let cap = max_dim.map(|a| {
+        let mut cap = max_dim.map(|a| {
             let aux = std::env::var("VICTORY_TEXTURE_MAX_DIM_AUX")
                 .ok()
                 .and_then(|v| v.trim().parse::<u32>().ok())
@@ -140,10 +171,17 @@ impl ResourceDesc {
                 _ => a,
             }
         });
+        // (Victory-Lite port) The pressure step-down: at 90 % of the card's
+        // own budget the cap halves, until the pressure passes.
+        if let (Some(c), true) = (cap, pressure_cap_on()) {
+            if cached_vram_percent() >= 90 {
+                cap = Some((c / 2).max(128));
+            }
+        }
         let Some(cap) = cap else {
             return 0;
         };
-        static REPORTED: std::sync::Once = const { std::sync::Once::new() };
+        static REPORTED_ON: std::sync::Once = const { std::sync::Once::new() };
         REPORTED.call_once(|| {
             tracing::warn!(max_dim = cap, "BC world texture mip cap active (VICTORY_TEXTURE_MAX_DIM)");
         });
