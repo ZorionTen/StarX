@@ -2114,6 +2114,12 @@ struct Replacement {
 
 static REPLACEMENTS: LazyLock<Vec<Replacement>> = LazyLock::new(load_replacements);
 
+/// (ZX) Reads the replacement table at once, so the boot log says whether
+/// `VICTORY_REPLACE_STREAMS` was seen and loaded.
+pub(crate) fn init_replacements() {
+    LazyLock::force(&REPLACEMENTS);
+}
+
 fn load_replacements() -> Vec<Replacement> {
     let Some(spec) = std::env::var_os("VICTORY_REPLACE_STREAMS") else {
         return Vec::new();

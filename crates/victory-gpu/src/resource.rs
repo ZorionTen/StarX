@@ -111,6 +111,51 @@ impl ResourceDesc {
         }
         d
     }
+
+    /// Whether a format is a BC4/BC5 auxiliary material map (normal,
+    /// roughness, AO, masks): the ones a tighter mip cap may blur (ported
+    /// from Victory-Lite).
+    fn is_bc_aux_format(&self) -> bool {
+        matches!(pc_format(self.format), 79..=84)
+    }
+
+    /// The lowest mip index of this texture the mip cap allows: top mips of
+    /// BC world textures are skipped, halving their memory per cap halving
+    /// (`VICTORY_TEXTURE_MAX_DIM` / `_AUX` / `_DROP_MIPS`; ported from
+    /// Victory-Lite). Off without the switches.
+    fn capped_world_mip(&self) -> u32 {
+        let max_dim: Option<u32> = std::env::var("VICTORY_TEXTURE_MAX_DIM")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&v| v > 0)
+            .map(|v| v.max(64));
+        let cap = max_dim.map(|a| {
+            let aux = std::env::var("VICTORY_TEXTURE_MAX_DIM_AUX")
+                .ok()
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|&v| v > 0)
+                .map(|v| v.max(64));
+            match aux {
+                Some(b) if self.is_bc_aux_format() => a.min(b),
+                _ => a,
+            }
+        });
+        let Some(cap) = cap else {
+            return 0;
+        };
+        static REPORTED: std::sync::Once = const { std::sync::Once::new() };
+        REPORTED.call_once(|| {
+            tracing::warn!(max_dim = cap, "BC world texture mip cap active (VICTORY_TEXTURE_MAX_DIM)");
+        });
+        let levels = u32::from(self.mip_levels).min(32) as usize;
+        let largest = u32::try_from(self.width.min(u64::from(u32::MAX)))
+            .unwrap_or(u32::MAX)
+            .max(self.height);
+        let cap_mip = (0..levels)
+            .find(|&level| (largest >> level).max(1) <= cap)
+            .unwrap_or(levels.saturating_sub(1)) as u32;
+        cap_mip.min(u32::from(self.mip_levels.saturating_sub(1)))
+    }
 }
 
 #[repr(C)]
@@ -1519,6 +1564,9 @@ pub(crate) fn want_level(this: This, first: u32) {
     if r.desc.dimension == BUFFER || !r.host.placed.load(Relaxed) {
         return;
     }
+    // (Victory-Lite port) The mip cap: top mips of capped BC textures are
+    // never wanted by the host.
+    let first = first.max(r.desc.capped_world_mip());
     let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
     let Some((host, _)) = made.as_ref() else {
         r.host.wanted.fetch_min(first, Relaxed);
