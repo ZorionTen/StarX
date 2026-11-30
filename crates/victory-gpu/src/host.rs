@@ -176,7 +176,17 @@ pub(crate) fn available_physical_ram() -> Option<u64> {
 /// burst of new pipelines exhausted (`0x8007000E`, the death spiral of the
 /// loading screen; victory-fork #777).
 pub(crate) fn available_commit_ram() -> Option<u64> {
-    memory_status().map(|(_, commit)| commit)
+    #[cfg(test)]
+    if let Some(said) = FREE_RAM_SAID.load(Ordering::Relaxed).checked_sub(1) {
+        return Some(said);
+    }
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: plain data the call fills in.
+    let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+    m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+    // SAFETY: a sized structure.
+    let ok = unsafe { GlobalMemoryStatusEx(&mut m) } != 0;
+    ok.then_some(m.ullAvailPageFile)
 }
 
 /// How long host copies of textures the title fills must have been idle to

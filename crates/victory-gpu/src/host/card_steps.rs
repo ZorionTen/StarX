@@ -1181,6 +1181,18 @@ mod late {
         *ON.get_or_init(|| std::env::var_os("VICTORY_CARD_STEPS_LEARN").is_some_and(|v| v == "1"))
     }
 
+    /// The tests that learn hold this while they run, one at a time, and
+    /// forget the pages before: the heap of a test of its own may reuse the
+    /// pages of the test of another, learned after it ended.
+    #[cfg(test)]
+    pub(super) static LEARN_TESTS: Mutex<()> = Mutex::new(());
+
+    /// Forget the pages learned so far (the tests').
+    #[cfg(test)]
+    pub(super) fn forget() {
+        PAGES.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
     /// Whether the title was found writing a page of `[from, to)` late.
     pub(super) fn written(from: usize, to: usize) -> bool {
         let pages = PAGES.lock().unwrap_or_else(|e| e.into_inner());
@@ -2115,6 +2127,8 @@ mod tests {
         let card = vec![0u8; 512];
         // SAFETY: inside `memory`.
         unsafe { *(changed as *mut u8).add(88) = 1 };
+        let _solo = late::LEARN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        late::forget();
         assert!(!late::written(kept, kept + 32) && !late::written(changed, changed + 240));
         late::compare(&sent, &card);
         assert!(!late::written(kept, kept + 32));
@@ -2137,6 +2151,8 @@ mod tests {
         let cpu = [(up, kept, 32), (up + 512, changed, 0x220)];
         // SAFETY: inside `memory`.
         unsafe { *(changed as *mut u8).add(0x100) = 7 };
+        let _solo = late::LEARN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        late::forget();
         late::landed_cpu(&cpu);
         assert!(!late::written(kept, kept + 32));
         assert!(late::written(changed, changed + 0x220));
