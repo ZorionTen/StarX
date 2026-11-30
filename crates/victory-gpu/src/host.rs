@@ -10571,15 +10571,17 @@ impl HostList {
             })
         };
         let mut recorded = record();
-        // Out of commit or shared GPU memory (Victory-Lite port): reclaim
-        // what can be freed at once and record the prelude again — a scene
-        // transition's burst of work must not end the run (their #4).
+        // Out of commit or shared GPU memory: note it and free what can be
+        // freed for the *next* prelude — the run ends here either way.
+        // (An earlier attempt retried the record after the reclaim: the
+        // reclaim may free staging the prelude's own uploads and detiles
+        // are using, and the re-recorded list died with 0x80070057, an
+        // invalid command. Kept fail-fast.)
         if let Err(ref e) = recorded
             && e.code() == windows::Win32::Foundation::E_OUTOFMEMORY
         {
             crate::residency::allocation_error(e);
             emergency_reclaim();
-            recorded = record();
         }
         if let Err(e) = recorded {
             fail(format_args!("a host state prelude did not record ({e})"));
