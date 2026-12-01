@@ -1514,6 +1514,16 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
                     crate::resource::want_level(twin, 0);
                 }
                 let Some(other) = crate::resource::host_resource(twin) else { continue };
+                // A whole copy only between host textures laid out alike: a
+                // twin's copy that begins at a later level (held levels) is
+                // smaller, and D3D12 refuses the copy (the list does not
+                // close). Left out.
+                // SAFETY: live textures.
+                let (a, b) = unsafe { (to.GetDesc(), other.GetDesc()) };
+                if (a.Width, a.Height, a.DepthOrArraySize, a.MipLevels) != (b.Width, b.Height, b.DepthOrArraySize, b.MipLevels) {
+                    crate::resource::twin_copy_left_out(twin, u32::MAX, "whole copy, other layout");
+                    continue;
+                }
                 crate::texture::host_written(twin);
                 crate::texture::host_write_listed(list, twin);
                 ensure_state(list, twin, COPY_DEST);
@@ -1887,12 +1897,25 @@ extern "system" fn copy_texture_region(
             if !crate::texture::host_wrote(twin as usize) {
                 crate::resource::want_level(twin, 0);
             }
+            // The twin's host copy may begin at a later level than the
+            // title's (held levels; `want_level` keeps one the host already
+            // wrote, `seed_later`): title level L is its level L - base, and
+            // one it does not hold gets no copy. With the title's index the
+            // copy went into a smaller level, which D3D12 refuses: the list
+            // did not close (0x80070057; "the destination region extends
+            // past ... BC7_TYPELESS ... only has 128 width").
+            let Some((other, host_sub)) = crate::resource::host_target(twin, sub) else {
+                crate::resource::twin_copy_left_out(twin, sub, "level not held");
+                continue;
+            };
             crate::texture::host_written(twin);
             crate::texture::host_write_listed(list, twin);
             ensure_state(list, twin, COPY_DEST);
             let mut location = dst;
             location.resource = other.as_raw().cast_const().cast();
-            location.footprint.offset = u64::from(at.offset);
+            // The twin's own subresource, which `host_target` maps through its
+            // base level; the copy still goes into the list's trace.
+            location.footprint.offset = u64::from(host_sub);
             crate::host::listtrace::copy_texture(
                 "copy into a texture's twin",
                 &list.list,
@@ -1901,7 +1924,8 @@ extern "system" fn copy_texture_region(
                 from.resource as usize,
                 if from.kind == FOOTPRINT { u32::MAX } else { from.footprint.offset as u32 },
             );
-            // SAFETY: as above; the twin is laid out as the destination.
+            // SAFETY: as above; the twin's subresource is as large as the
+            // destination's (`crate::resource::host_target`).
             unsafe {
                 list.list.CopyTextureRegion(
                     (&raw const location).cast(),
