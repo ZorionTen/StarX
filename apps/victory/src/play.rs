@@ -77,8 +77,11 @@ const SETTINGS: &[(&str, &str)] = &[
     ("VICTORY_PASSES_HOT", "1"),
     // The layer's threads a frame waits for, above normal priority (foxhound: cutscene worst second 74.8 -> 63.8 ms)
     ("VICTORY_HELPER_PRIORITY", "1"),
-    // Shader writes into big write-combined copies stay on the card
-    ("VICTORY_WC_NO_BACK", "1"),
+    // Shader writes into big write-combined copies stay on the card.
+    // Off for now: after the merge (upstream's set) the picture grew a constant
+    // haze of lines around the head, the hair-and-faces fault upstream's own
+    // #3838 note names for this family of classes. One variable at a time.
+    ("VICTORY_WC_NO_BACK", "0"),
     ("VICTORY_WC_NO_BACK_MIN_KB", "1024"),
     // The title's page-mapping copies kept without Windows views
     ("VICTORY_SOFT_VIEWS", "copies"),
