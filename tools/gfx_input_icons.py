@@ -9,19 +9,50 @@ drawn to the geometry of Leonida's approved icon set (its gen_keys.mjs): rounded
 keycaps with a 10 px black border, Barlow Condensed SemiBold lettering, 6 px round
 strokes. Strokes are SWF line styles, whose caps and joins are round as in the SVGs.
 
+Which key each prompt shows comes from the stand-in pad of victory-hle's gameinput.rs
+(`BUTTONS`), which is what the title's gamepad emulation presses. `--bindings` reads the
+player's own `bindings.ini` instead (lines `Name = key, key`, `#` comments, names
+case-insensitive) and labels each prompt with the first key bound to that pad control:
+
+    glyph -> pad control -> ini name
+    4..7   D-pad up/down/left/right     DpadUp/DpadDown/DpadLeft/DpadRight
+    12..15 left stick up/down/left/right MoveUp/MoveDown/MoveLeft/MoveRight
+    16     left stick click             LS
+    25     right stick click            RS
+    30..33 A B X Y                      A B X Y
+    34..37 LB LT RB RT                  LB LT RB RT
+    38, 39 Menu, View                   Menu, View
+
+Composites (8..11, 17..24, 26..29, 58, 59) are derived from those single directions
+where that is unambiguous (17 = the MoveUp/Left/Down/Right letters, 10 = the DpadUp and
+DpadDown marks) and otherwise keep the stand-in art. A name missing from the file, or a
+key without art, falls back to the stand-in art for that glyph with a `note:` line.
+
+`--both` puts both devices in one prompt. The retail art is replaced exactly as in the
+default mode, and each sprite draws two characters in its 64x64 slot: a pad badge at
+x 1..27 (a circle with A/B/X/Y, pills for the bumpers and triggers, bars for Menu, panes
+for View, arrows for the D-pad, a ring with arrows and a centre dot for the sticks) and
+the keyboard/mouse art fitted into x 29..63 x 56, both vertically centred. Shapes are
+global in a SWF, so every distinct badge and every distinct key cap is written once and
+placed by each sprite that needs it (`shared shapes:` in the summary). If the composed
+movie passes `--size`, `--both` narrows the key box 34 -> 32 -> 30, then drops the
+shoulder letters, then the stick centre dots, printing each attempt's size.
+
 The result is written next to its input and is the user's own derived file; it never
 belongs in the repository (it carries the retail movie's AS3 bytecode).
 
 Usage:
     python -I tools/gfx_input_icons.py <data.rpf> <out.gfx> --font <BarlowCondensed-SemiBold.ttf>
                                        [--offset 293433344] [--size 28148]
+                                       [--bindings <bindings.ini>] [--both]
 
 `--font` is a copy of your own: Barlow Condensed SemiBold (SIL Open Font License), not in
 this repository. Any font that has the letters, digits and words used below works; the
 keycap sizes are measured against this one.
 
 `--size` pads the movie to the retail length so it fills the title's buffer exactly;
-the GFX header declares that length and the padding follows the End tag.
+the GFX header declares that length and the padding follows the End tag. A movie larger
+than that is an error, because the stream replacement refuses to serve it.
 """
 import argparse
 import math
@@ -54,6 +85,43 @@ BUTTONS = {
     38: "esc", 39: "v",
     58: "wasd", 59: "mouse",
 }
+
+# What each prompt glyph is on the retail pad; the summary prints this as `pad=`.
+PAD_NAME = {
+    4: "D-pad up", 5: "D-pad down", 6: "D-pad left", 7: "D-pad right",
+    8: "D-pad all", 9: "D-pad all", 10: "D-pad up/down", 11: "D-pad left/right",
+    12: "left stick up", 13: "left stick down", 14: "left stick left", 15: "left stick right",
+    16: "left stick click", 17: "left stick all", 18: "left stick up/down",
+    19: "left stick left/right", 20: "left stick all",
+    21: "right stick up", 22: "right stick down", 23: "right stick left", 24: "right stick right",
+    25: "right stick click", 26: "right stick", 27: "right stick up/down",
+    28: "right stick left/right", 29: "right stick",
+    30: "A", 31: "B", 32: "X", 33: "Y", 34: "LB", 35: "LT", 36: "RB", 37: "RT",
+    38: "Menu", 39: "View", 58: "left stick rotate", 59: "right stick",
+}
+
+# glyph -> ini name of the one control it shows
+GLYPH_BIND = {
+    4: "DpadUp", 5: "DpadDown", 6: "DpadLeft", 7: "DpadRight",
+    12: "MoveUp", 13: "MoveDown", 14: "MoveLeft", 15: "MoveRight",
+    16: "LS", 25: "RS",
+    30: "A", 31: "B", 32: "X", 33: "Y", 34: "LB", 35: "LT", 36: "RB", 37: "RT",
+    38: "Menu", 39: "View",
+}
+
+# composite glyphs -> the single directions whose keys they stand for, in reading order
+COMBOS = {
+    8: ("DpadUp", "DpadLeft", "DpadDown", "DpadRight"),
+    9: ("DpadUp", "DpadLeft", "DpadDown", "DpadRight"),
+    10: ("DpadUp", "DpadDown"),
+    11: ("DpadLeft", "DpadRight"),
+    17: ("MoveUp", "MoveLeft", "MoveDown", "MoveRight"),
+    18: ("MoveUp", "MoveDown"),
+    19: ("MoveLeft", "MoveRight"),
+    20: ("MoveUp", "MoveLeft", "MoveDown", "MoveRight"),
+    58: ("MoveUp", "MoveLeft", "MoveDown", "MoveRight"),
+}
+PAIR_COMBOS = {10, 11}  # two keys shown side by side, "A/D" rather than "AD"
 
 BLACK = (0, 0, 0, 255)
 WHITE = (255, 255, 255, 255)
@@ -199,6 +267,38 @@ def transform(contours, sx, sy, tx, ty):
     for start, edges in contours:
         out.append((f(start), [(e[0],) + tuple(f(p) for p in e[1:]) for e in edges]))
     return out
+
+
+def scaled(layer, f):
+    """Scale one layer's contours *and* its stroke width by f."""
+    fill, line, contours = layer
+    return (fill, (line[0] * f, line[1]) if line else None, transform(contours, f, f, 0, 0))
+
+
+def layer_bounds(layers):
+    """(x0, y0, x1, y1) of a layer set in its own units, strokes included."""
+    xs, ys = [], []
+    for _fill, line, contours in layers:
+        for start, edges in contours:
+            for p in [start] + [q for e in edges for q in e[1:]]:
+                xs.append(p[0])
+                ys.append(p[1])
+    if not xs:
+        return 0.0, 0.0, 0.0, 0.0
+    pad = max([line[0] / 2 for _f, line, _c in layers if line] or [0.0])
+    return min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad
+
+
+def fit_layers(layers, width, height):
+    """Shrink a layer set into a `width` x `height` canvas-px box, centred on the
+    canvas' own centre. Returns (layers, bounds) in source units."""
+    x0, y0, x1, y1 = layer_bounds(layers)
+    f = min(width / K / max(x1 - x0, 1e-6), height / K / max(y1 - y0, 1e-6))
+    out = [scaled(layer, f) for layer in layers]
+    x0, y0, x1, y1 = layer_bounds(out)
+    dy = SOURCE_H / 2 - (y0 + y1) / 2
+    out = [(fill, line, transform(c, 1, 1, 0, dy)) for fill, line, c in out]
+    return out, (x0, y0 + dy, x1, y1 + dy)
 
 
 def svg_path(d):
@@ -463,6 +563,115 @@ def icon_layers(font, name):
     raise SystemExit("no art for %r" % name)
 
 
+# --- labels from the player's bindings.ini -------------------------------------------
+
+def parse_bindings(path):
+    """{lower-case name: first key} from a victory `bindings.ini`."""
+    out = {}
+    for line in open(path, encoding="utf-8", errors="replace"):
+        line = line.split("#", 1)[0].strip()
+        if "=" not in line:
+            continue
+        name, keys = line.split("=", 1)
+        first = keys.split(",")[0].strip()
+        if name.strip() and first:
+            out[name.strip().lower()] = first
+    return out
+
+
+def _font_has(font, ch):
+    try:
+        font.glyph(ch)
+        return True
+    except SystemExit:
+        return False
+
+
+def token_art(font, token):
+    """(w, layers) for one binding key token, or None when this tool has no art."""
+    t = token.strip()
+    low = t.lower()
+    if len(t) == 1 and t.isascii() and t.isalnum():
+        return glyph_key(font, t.upper())
+    if low == "shift":
+        return symbol_key("caps")          # ICON["caps"] is the shift symbol
+    if low == "space":
+        return symbol_key("space")
+    if low == "enter":
+        return symbol_key("enter")
+    if low == "backspace":
+        return symbol_key("backspace")
+    if low == "tab":
+        return symbol_key("tab")
+    if low == "esc":
+        return word_key(font, "ESC", square=True)
+    if low == "ctrl":
+        return word_key(font, "CTRL", square=True)
+    if low in ("mouse1", "mouse2", "mouse3"):
+        return mouse_key({"mouse1": "lclick", "mouse2": "rclick", "mouse3": "middle"}[low])
+    if low in ("up", "down", "left", "right"):
+        return symbol_key(low)
+    if low.startswith("0x"):
+        try:
+            code = int(low, 16)
+        except ValueError:
+            return None
+        if 0x30 <= code <= 0x5A:            # printable ASCII a virtual key can carry
+            ch = chr(code).upper()
+            if _font_has(font, ch):
+                return glyph_key(font, ch)
+    return None
+
+
+def combo_art(font, n, bindings):
+    """(art, label, reason) for a composite glyph built from its single directions."""
+    toks = [bindings.get(k.lower()) for k in COMBOS[n]]
+    if not all(toks):
+        missing = next(k for k, t in zip(COMBOS[n], toks) if not t)
+        return None, None, "%s is not in the bindings file" % missing
+    label = "/".join(toks)
+    if all(len(t) == 1 and t.isascii() and t.isalnum() for t in toks):
+        text = ("/".join(t.upper() for t in toks) if n in PAIR_COMBOS
+                else "".join(t.upper() for t in toks))
+        return word_key(font, text, square=True), label, None
+    if n == 10 and [t.lower() for t in toks] == ["up", "down"]:
+        return pair_key("up", "down"), label, None
+    if n == 11 and [t.lower() for t in toks] == ["left", "right"]:
+        return pair_key("left", "right"), label, None
+    return None, label, "%s has no single-key art" % label
+
+
+def keyboard_art(font, n, bindings, notes):
+    """(w, layers, label) for prompt glyph n; `bindings` None keeps the stand-in pad."""
+    if bindings is None:
+        w, layers = icon_layers(font, BUTTONS[n])
+        return w, layers, BUTTONS[n]
+    if n in GLYPH_BIND:
+        name = GLYPH_BIND[n]
+        token = bindings.get(name.lower())
+        if token is None:
+            notes.append("note: n=%d (%s): %s is not in the bindings file; keeping the "
+                         "stand-in art" % (n, PAD_NAME.get(n, "-"), name))
+        else:
+            art = token_art(font, token)
+            if art is None:
+                notes.append("note: n=%d (%s): no art for key %r; keeping the stand-in art"
+                             % (n, name, token))
+            else:
+                return art[0], art[1], token
+    elif n in COMBOS:
+        art, label, why = combo_art(font, n, bindings)
+        if art is not None:
+            return art[0], art[1], label
+        notes.append("note: n=%d (%s): %s; keeping the stand-in art"
+                     % (n, PAD_NAME.get(n, "-"), why))
+        if label is not None:
+            w, layers = icon_layers(font, BUTTONS[n])
+            return w, layers, BUTTONS[n]
+    w, layers = icon_layers(font, BUTTONS[n])
+    return w, layers, BUTTONS[n]
+
+
 # --- SWF encoding ---------------------------------------------------------------------
 
 class BitWriter:
@@ -572,6 +781,89 @@ def shape_tag(shape_id, layer, sx, tx):
     return tag(32, out + w.bytes())
 
 
+def merged_shape_tag(shape_id, layers, sx, tx):
+    """One DefineShape3 holding every layer of a layer set: one character, one placement.
+
+    A shape draws its fills in style order, so the layers keep their order as fill and
+    line styles and still cover each other as they do as separate characters.
+    """
+    fills, lines = [], []
+    for fill, line, _ in layers:
+        if fill and fill not in fills:
+            fills.append(fill)
+        if line and line not in lines:
+            lines.append(line)
+    to_tw = lambda p: (int(round((p[0] * sx + tx) * TW)), int(round(p[1] * K * TW)))
+    pts = [to_tw(s) for _f, _l, cs in layers for s, _ in cs]
+    pts += [to_tw(p) for _f, _l, cs in layers for _, e in cs for edge in e for p in edge[1:]]
+    pad = int(math.ceil(max([l[0] for l in lines] or [0.0]) * K * TW / 2)) + 1
+    xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+    out = struct.pack("<H", shape_id) + rect_bytes(min(xs) - pad, max(xs) + pad, min(ys) - pad, max(ys) + pad)
+    out += struct.pack("<B", len(fills)) + b"".join(b"\x00" + bytes(c) for c in fills)
+    out += struct.pack("<B", len(lines)) + b"".join(
+        struct.pack("<H", max(1, int(round(wd * K * TW)))) + bytes(c) for wd, c in lines)
+    nfb, nlb = ubits(len(fills)), ubits(len(lines))
+    w = BitWriter()
+    w.u(nfb, 4)
+    w.u(nlb, 4)
+    prev = None
+    for fill, line, contours in layers:
+        fi = fills.index(fill) + 1 if fill else 0
+        li = lines.index(line) + 1 if line else 0
+        for start, edges in contours:
+            x, y = to_tw(start)
+            change = (fi, li) != prev
+            prev = (fi, li)
+            w.u(0, 1)
+            w.u(0, 1)                       # new styles
+            w.u(1 if change else 0, 1)      # line style (0 clears it)
+            w.u(0, 1)                       # fill1
+            w.u(1 if change else 0, 1)      # fill0
+            w.u(1, 1)                       # move
+            nb = sbits(x, y)
+            w.u(nb, 5)
+            w.s(x, nb)
+            w.s(y, nb)
+            if change:
+                w.u(fi, nfb)                # same layer: keep the fill path, so holes work
+                w.u(li, nlb)
+            cx, cy = x, y
+            for e in edges:
+                if e[0] == "L":
+                    ax, ay = to_tw(e[1])
+                    dx, dy = ax - cx, ay - cy
+                    if dx == 0 and dy == 0:
+                        continue
+                    nb = sbits(dx, dy)
+                    w.u(1, 1)
+                    w.u(1, 1)
+                    w.u(nb - 2, 4)
+                    if dx != 0 and dy != 0:
+                        w.u(1, 1)
+                        w.s(dx, nb)
+                        w.s(dy, nb)
+                    else:
+                        w.u(0, 1)
+                        w.u(1 if dx == 0 else 0, 1)
+                        w.s(dy if dx == 0 else dx, nb)
+                    cx, cy = ax, ay
+                else:
+                    qx, qy = to_tw(e[1])
+                    ax, ay = to_tw(e[2])
+                    v = (qx - cx, qy - cy, ax - qx, ay - qy)
+                    if v[0] == v[1] == v[2] == v[3] == 0:
+                        continue
+                    nb = sbits(*v)
+                    w.u(1, 1)
+                    w.u(0, 1)
+                    w.u(nb - 2, 4)
+                    for c in v:
+                        w.s(c, nb)
+                    cx, cy = ax, ay
+    w.u(0, 6)  # EndShapeRecord
+    return tag(32, out + w.bytes())
+
+
 def tag(code, payload):
     if len(payload) < 0x3F and code not in (39,):
         return struct.pack("<H", (code << 6) | len(payload)) + payload
@@ -620,7 +912,140 @@ def slot_offset(width):
     return min(0.0, centre - width / 2)
 
 
-def build(retail, font, size):
+BOTH_TARGET = 27600    # the --both goal; the stream itself is 28148
+
+BADGE_X = 1.0          # badge box, canvas px: x 1..27
+BADGE_W = 26.0
+BADGE_CY = 32.0        # badge art is centred on the canvas
+BADGE_STROKE = 2.5     # badge outline width
+BADGE_DOT = 3.0        # stick ring's centre dot radius
+KEY_X = 29.0           # key art box, canvas px: x 29..63
+KEY_W = 34.0
+KEY_H = 56.0
+
+
+def canvas_layers(layers):
+    """Layers authored in canvas px -> source units, for shape_tag's sx=K mapping."""
+    return [(fill, (line[0] / K, line[1]) if line else None,
+             transform(contours, 1 / K, 1 / K, 0, 0)) for fill, line, contours in layers]
+
+
+def badge_box(x0, y0, w, h, r, stroke=BADGE_STROKE, fill=WHITE):
+    """A rounded box whose outer edge is exactly (x0, y0, w, h); canvas px."""
+    return (fill, (stroke, BLACK),
+            [rounded_rect(x0 + stroke / 2, y0 + stroke / 2, w - stroke, h - stroke,
+                          max(r - stroke / 2, 0.0))])
+
+
+def badge_mark(name, scale, cx, cy):
+    """One ICON stroke mark (a 40 px box) centred at (cx, cy)."""
+    box = 40.0 * scale
+    return strokes(ICON[name], tx=cx - box / 2, ty=cy - box / 2, scale=scale)
+
+
+def badge_ring(stroke=3.5):
+    """The 26 px stick ring, its outer edge at x 1..27."""
+    h = stroke / 2
+    return (None, (stroke, BLACK),
+            [rounded_rect(BADGE_X + h, 19 + h, BADGE_W - stroke, 26 - stroke, 13 - h)])
+
+
+def badge_layers(font, n, letters=True, dots=True):
+    """(canvas-unit layers, kind) for the pad control of prompt glyph n."""
+    cx = BADGE_X + BADGE_W / 2
+    cy = BADGE_CY
+
+    def dot():
+        return (BLACK, None, [rounded_rect(cx - BADGE_DOT, cy - BADGE_DOT, 2 * BADGE_DOT,
+                                           2 * BADGE_DOT, BADGE_DOT)])
+
+    def cross(scale, r):
+        return [badge_mark(name, scale, cx + dx * r, cy + dy * r) for name, dx, dy in
+                (("up", 0, -1), ("down", 0, 1), ("left", -1, 0), ("right", 1, 0))]
+
+    if 30 <= n <= 33:                       # A B X Y: a round button
+        letter = "ABXY"[n - 30]
+        return ([badge_box(1, 19, 26, 26, 13), text_layer(font, letter, cx, cy, 17, 0)],
+                "circle:%s" % letter)
+    if n in (34, 36):                       # LB RB: a short pill
+        letter = "L" if n == 34 else "R"
+        layers = [badge_box(1, 25, 26, 14, 7)]
+        if letters:
+            layers.append(text_layer(font, letter, cx, cy, 14, 0))
+        return layers, "shoulder:%s" % letter
+    if n in (35, 37):                       # LT RT: a taller pill than the bumpers
+        letter = "L" if n == 35 else "R"
+        layers = [badge_box(1, 21, 26, 22, 9)]
+        if letters:
+            layers.append(text_layer(font, letter, cx, cy, 15, 0))
+        return layers, "trigger:%s" % letter
+    if n == 38:                             # Menu: three bars
+        return [badge_box(1, 22 + 8 * i, 26, 4, 2) for i in range(3)], "menu"
+    if n == 39:                             # View: two overlapping panes
+        # The union is one filled contour and the two pane outlines are strokes, so the
+        # badge never asks the renderer to merge two fills of the same style.
+        union = polyline([(6, 24), (16, 24), (16, 30), (22, 30), (22, 40),
+                          (12, 40), (12, 34), (6, 34)], closed=True)
+        panes = (None, (BADGE_STROKE, BLACK), [rounded_rect(6, 24, 10, 10, 2),
+                                              rounded_rect(12, 30, 10, 10, 2)])
+        return [(WHITE, None, [union]), panes], "view"
+    if 4 <= n <= 7:                         # D-pad: one arrow
+        name = {4: "up", 5: "down", 6: "left", 7: "right"}[n]
+        return [badge_mark(name, 0.5, cx, cy)], "dp:%s" % name
+    if n in (8, 9):                         # D-pad: the whole cross
+        return cross(0.22, 8), "dp:cross"
+    if n == 10:
+        return [badge_mark("up", 0.3, cx, cy - 7), badge_mark("down", 0.3, cx, cy + 7)], "dp:up/down"
+    if n == 11:
+        return ([badge_mark("left", 0.3, cx - 7, cy), badge_mark("right", 0.3, cx + 7, cy)],
+                "dp:left/right")
+    ring = badge_ring()
+    if 12 <= n <= 15:                       # left stick: ring and one arrow
+        name = {12: "up", 13: "down", 14: "left", 15: "right"}[n]
+        return [ring, badge_mark(name, 0.275, cx, cy)], "ls:%s" % name
+    if n == 16:
+        return [ring, dot()], "ls:click"
+    if n in (17, 20, 58):                   # left stick: all directions
+        return [ring] + cross(0.16, 7), "ls:all"
+    if n == 18:
+        return ([ring, badge_mark("up", 0.175, cx, cy - 7),
+                 badge_mark("down", 0.175, cx, cy + 7)], "ls:up/down")
+    if n == 19:
+        return ([ring, badge_mark("left", 0.175, cx - 7, cy),
+                 badge_mark("right", 0.175, cx + 7, cy)], "ls:left/right")
+    if 21 <= n <= 24:                       # right stick: the dot tells the sticks apart
+        name, dx, dy = {21: ("up", 0, -1), 22: ("down", 0, 1),
+                        23: ("left", -1, 0), 24: ("right", 1, 0)}[n]
+        layers = [ring] + ([dot()] if dots else [])
+        return layers + [badge_mark(name, 0.225, cx + 4 * dx, cy + 4 * dy)], "rs:%s" % name
+    if n == 25:
+        return ([ring, dot()] if dots else [ring]), "rs:click"
+    if n in (26, 29, 59):
+        return ([ring, dot()] if dots else [ring]), "rs:dot"
+    if n == 27:
+        return (([ring, dot()] if dots else [ring])
+                + [badge_mark("up", 0.225, cx, cy - 4),
+                   badge_mark("down", 0.225, cx, cy + 4)], "rs:up/down")
+    if n == 28:
+        return (([ring, dot()] if dots else [ring])
+                + [badge_mark("left", 0.225, cx - 4, cy),
+                   badge_mark("right", 0.225, cx + 4, cy)], "rs:left/right")
+    raise SystemExit("no pad badge for glyph %d" % n)
+
+
+def art_key(layers):
+    """A structural key for a layer set, so identical art shares one DefineShape3."""
+    return tuple((fill, line, tuple((start, tuple(edges)) for start, edges in contours))
+                 for fill, line, contours in layers)
+
+
+def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots=True):
+    """Compose the movie; returns (unpadded movie, rows, notes, shared shape count).
+
+    `bindings` is {ini name: first key} from `parse_bindings`, or None for the stand-in
+    pad. `both` draws the pad badge beside the key art and shares every identical shape
+    between sprites; `box`, `letters` and `dots` are the --both fallbacks.
+    """
     head_len = 8 + ((5 + (retail[8] >> 3) * 4 + 7) // 8) + 4
     all_tags = list(tags(retail, head_len))
     exports = {}
@@ -638,26 +1063,55 @@ def build(retail, font, size):
     missing = [cid for cid in exports if cid not in sprite_header]
     if missing:
         raise SystemExit("exports that are not sprites: %r" % missing)
-    next_id = max_id + 1
-    art = {}
+    ids = [max_id + 1]
+    shared, shared_tags = {}, []
+    art, rows, notes = {}, [], []
+
+    def shape_id(layers, sx, tx):
+        """Id of this exact art at this exact place, written once."""
+        key = (round(sx, 6), round(tx, 6), art_key(layers))
+        if key not in shared:
+            shared[key] = ids[0]
+            shared_tags.append(merged_shape_tag(ids[0], layers, sx, tx))
+            ids[0] += 1
+        return shared[key]
+
+    def place(depth, sid):
+        return tag(26, struct.pack("<BHH", 0x02 | 0x04, depth, sid) + b"\x00")
+
     for cid, name in exports.items():
         n = int(name.rsplit("_", 1)[1])
         if n not in BUTTONS:
             raise SystemExit("no keyboard icon for %s" % name)
-        w, layers = icon_layers(font, BUTTONS[n])
+        w, layers, label = keyboard_art(font, n, bindings, notes)
+        pad = PAD_NAME.get(n, "-")
+        if both:
+            badge, kind = badge_layers(font, n, letters, dots)
+            bid = shape_id(canvas_layers(badge), K, 0.0)
+            key, (x0, y0, x1, y1) = fit_layers(layers, box, KEY_H)
+            kid = shape_id(key, K, KEY_X - x0 * K)
+            art[cid] = tag(39, struct.pack("<HH", cid, sprite_header[cid])
+                           + place(1, bid) + place(2, kid) + tag(0, b""))
+            rows.append((n, pad, label, int(round((x1 - x0) * K)),
+                         int(round((y1 - y0) * K)), kind))
+            continue
+        bx0, by0, bx1, by1 = layer_bounds(layers)
+        rows.append((n, pad, label, int(round((bx1 - bx0) * K)),
+                     int(round((by1 - by0) * K)), "-"))
         sx, tx = K, slot_offset(w * K)
         shapes, places = [], []
         for depth, layer in enumerate(layers, 1):
-            shapes.append(shape_tag(next_id, layer, sx, tx))
-            places.append(tag(26, struct.pack("<BHH", 0x02 | 0x04, depth, next_id) + b"\x00"))
-            next_id += 1
-        sprite = tag(39, struct.pack("<HH", cid, sprite_header[cid]) + b"".join(places) + tag(0, b""))
-        art[cid] = b"".join(shapes) + sprite
+            shapes.append(shape_tag(ids[0], layer, sx, tx))
+            places.append(place(depth, ids[0]))
+            ids[0] += 1
+        art[cid] = b"".join(shapes) + tag(39, struct.pack("<HH", cid, sprite_header[cid])
+                                          + b"".join(places) + tag(0, b""))
     body = []
     placed = False
     for code, pl, raw in all_tags:
         if code in (32, 39):
             if not placed:
+                body.extend(shared_tags)
                 body.extend(art[cid] for cid in exports)
                 placed = True
             continue
@@ -665,12 +1119,8 @@ def build(retail, font, size):
     stage = retail[8:head_len]
     movie = b"".join(body)
     total = 8 + len(stage) + len(movie)
-    if size is not None:
-        if total > size:
-            raise SystemExit("movie is %d bytes, more than the %d the title reads" % (total, size))
-        movie += b"\0" * (size - total)
-        total = size
-    return b"GFX" + retail[3:4] + struct.pack("<I", total) + stage + movie
+    return (b"GFX" + retail[3:4] + struct.pack("<I", total) + stage + movie, rows, notes,
+            len(shared_tags))
 
 
 def main(argv):
@@ -681,6 +1131,10 @@ def main(argv):
     ap.add_argument("--offset", type=int, default=RETAIL_OFFSET)
     ap.add_argument("--size", type=int, default=RETAIL_SIZE)
     ap.add_argument("--carved", action="store_true", help="the input is the inflated movie itself")
+    ap.add_argument("--bindings", metavar="PATH",
+                    help="label each prompt with the first key bound in this bindings.ini")
+    ap.add_argument("--both", action="store_true",
+                    help="pad badge and key art in the same 64x64 slot")
     a = ap.parse_args(argv)
     if a.carved:
         retail = open(a.rpf, "rb").read()
@@ -690,7 +1144,37 @@ def main(argv):
             retail = zlib.decompressobj().decompress(f.read(1 << 18), 1 << 20)
     if retail[:3] != b"GFX" or struct.unpack_from("<I", retail, 4)[0] != len(retail):
         raise SystemExit("no GFX movie at that offset")
-    movie = build(retail, Font(a.font), a.size)
+    font = Font(a.font)
+    bindings = parse_bindings(a.bindings) if a.bindings else None
+    if a.both:
+        steps = [("key art box %gx%g" % (w, KEY_H), dict(box=w)) for w in
+                 (KEY_W, KEY_W - 2, KEY_W - 4)]
+        steps.append(("shoulder letters dropped", dict(box=KEY_W - 4, letters=False)))
+        steps.append(("centre dots dropped", dict(box=KEY_W - 4, letters=False, dots=False)))
+        for label, opts in steps:
+            movie, rows, notes, nshapes = build(retail, font, bindings, True, **opts)
+            print("%s: %d bytes" % (label, len(movie)))
+            if len(movie) <= BOTH_TARGET:
+                break
+    else:
+        movie, rows, notes, nshapes = build(retail, font, bindings, False)
+    for note in notes:
+        print(note)
+    if bindings is not None or a.both:
+        for n, pad, key, w, h, badge in sorted(rows):
+            print("n=%d pad=%s key=%s key_art=%dx%d badge=%s" % (n, pad, key, w, h, badge))
+    if a.both:
+        print("shared shapes: %d" % nshapes)
+    unpadded = len(movie)
+    total = unpadded
+    print("unpadded content: %d of %d" % (unpadded, a.size))
+    if a.size is not None:
+        if total > a.size:
+            raise SystemExit("movie is %d bytes, more than the %d the title reads"
+                             % (total, a.size))
+        movie += b"\0" * (a.size - total)
+        total = a.size
+        movie = movie[:4] + struct.pack("<I", total) + movie[8:]
     open(a.out, "wb").write(movie)
     print("wrote %s: %d bytes (zlib %d)" % (a.out, len(movie), len(zlib.compress(movie, 9))))
 

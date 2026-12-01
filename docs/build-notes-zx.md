@@ -407,3 +407,30 @@ Two reasons the 13:14 run produced nothing:
 Both fixed: `VICTORY_D3D12_DEBUG` is in `KEPT`, and `target/diag/ZX.exe` is deployed as
 `ZX.exe` with the release build kept as `ZX-release.exe`. `VICTORY_D3D12_GBV=1` (GPU-based
 validation, `host.rs:1367-1376`) is the follow-up if the layer names nothing.
+
+## Prompts: one tile, both devices (2026-12-01 14:30)
+
+The prompt atlas is a static file: `VICTORY_REPLACE_STREAMS=data.rpf@293433344=<user>\input_icons_kbm.gfx`
+serves it in place of the retail `input_icons` movie. Nothing about it is dynamic, so the title
+cannot switch icon sets with the device. Two things were therefore fixed in the atlas itself.
+
+**Labels now come from the player's bindings.** They used to come from a hard-coded stand-in pad
+map (`BUTTONS`, mirroring `victory-hle`'s emulated gamepad), which is why eight prompts were
+wrong: A showed ENTER (bindings: Shift, Enter), B showed BACKSPACE (R), X showed X (Space),
+Y showed TAB (F), LB showed Q (Tab), LT showed E (right mouse), RB showed Z (Q), RT showed C
+(left mouse). `--bindings <bindings.ini>` takes the first key listed for each pad control.
+
+**Both halves on one tile.** Keeping the retail pad art is impossible: the stream is exactly
+28148 bytes, and the retail art alone is 15226 of them (131 DefineShape3 + 38 DefineSprite) with
+12922 of non-art tags — zero spare. So `--both` replaces the art as the default mode does and
+composes badge (pad) + key art inside the 64x64 slot: badge at x 1..27, key art fitted to 34x56
+at x 29..63. Shapes are shared across sprites (64 distinct for 38 prompts), which pays for the
+badges: 23607 unpadded, 4541 under the cap.
+
+Regenerate (default = keyboard only, `--both` = both, always add `--bindings`):
+
+    python3 -I tools/gfx_input_icons.py <game>\data.rpf <out>.gfx \
+        --font BarlowCondensed-SemiBold.ttf --bindings <user>\bindings.ini [--both]
+
+Kept for a one-file revert: `input_icons_kbm.prev.gfx` (before this change, wrong labels),
+`input_icons_kbm.kbdonly.gfx` (correct labels, keyboard only).
