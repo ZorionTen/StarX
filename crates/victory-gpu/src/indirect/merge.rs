@@ -213,6 +213,7 @@ pub(crate) struct Held {
 impl Held {
     /// Records the execution of `run`.
     pub(crate) fn record(&self, list: &ID3D12GraphicsCommandList, run: &Run) {
+        crate::host::listtrace::indirect(list, &self.signature, run.records, &self.buffer, run.at);
         // SAFETY: an open list with the run's binding set (nothing was
         // recorded since: everything that records records this first); the
         // run's records are in `buffer`, which `self` holds; the signature

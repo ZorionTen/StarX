@@ -213,6 +213,13 @@ const KEPT: &[&str] = &[
     // to close on. Diagnostics builds only (ambient.rs:1557,
     // descriptor/host.rs:9919 check `feature = "diagnostics"`).
     "VICTORY_D3D12_DEBUG",
+    // (ZX) The host list's last commands, kept for a `Close` that fails and
+    // put in the log: the debug layer names that command, but it cannot run
+    // on this machine (it wants the Graphics Tools package, installed by an
+    // administrator: 0x887A002D), so the trace is the only route
+    // (crates/victory-gpu/src/host/listtrace.rs). On only for exactly `1`,
+    // and usable in a release build.
+    "VICTORY_LIST_TRACE",
     "VICTORY_RELAY",
     "VICTORY_LATE_WAIT",
 ];

@@ -4570,6 +4570,9 @@ impl Drop for Resource {
             // lists not yet run still named (a GPU page fault).
             static OUTLIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let n = OUTLIVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            // For a host list that fails to close with `VICTORY_LIST_TRACE=1`:
+            // how often this happened, and where in the ring's numbers.
+            crate::host::listtrace::released_while_named();
             if n.is_power_of_two() {
                 tracing::info!(
                     n,
@@ -4577,6 +4580,16 @@ impl Drop for Resource {
                     "a title texture was released while a list not yet reset names its host copy"
                 );
             }
+        }
+        // The same release, counted for a host list that fails to close in a
+        // release build, where the line above does not exist:
+        // `VICTORY_LIST_TRACE=1` reads the count in its dump.
+        #[cfg(not(feature = "diagnostics"))]
+        if made
+            .as_ref()
+            .is_some_and(|(h, _)| std::sync::Arc::strong_count(h) > 1)
+        {
+            crate::host::listtrace::released_while_named();
         }
         // A running submission may still read the host copy (and a depth
         // texture's colour twin).

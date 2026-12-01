@@ -1484,6 +1484,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
+            crate::host::listtrace::copy_resource("copy resource", &list.list, to, from);
             unsafe { list.list.CopyResource(to, from) };
             // As for a region copy (`crate::resource::placed_twins`).
             for (twin, twin_levels) in crate::resource::placed_twins(dst) {
@@ -1508,6 +1509,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
                 crate::texture::host_write_listed(list, twin);
                 ensure_state(list, twin, COPY_DEST);
                 // SAFETY: an open list; live textures laid out alike.
+                crate::host::listtrace::copy_resource("copy resource to a twin", &list.list, other, from);
                 unsafe { list.list.CopyResource(other, from) };
             }
         } else if let (Some((to, a)), Some((from, b))) = (
@@ -1743,6 +1745,14 @@ extern "system" fn copy_texture_region(
         }
         const _: () =
             assert!(size_of::<CopyLocation>() == size_of::<D3D12_TEXTURE_COPY_LOCATION>());
+        crate::host::listtrace::copy_texture(
+            "copy into a texture",
+            &list.list,
+            to,
+            (x, y, z),
+            from.resource as usize,
+            if from.kind == FOOTPRINT { u32::MAX } else { from.footprint.offset as u32 },
+        );
         // SAFETY: an open list; both locations in the host's layout, naming
         // live resources; the box is the title's (same layout).
         unsafe {
@@ -1780,6 +1790,14 @@ extern "system" fn copy_texture_region(
             let mut location = dst;
             location.resource = other.as_raw().cast_const().cast();
             location.footprint.offset = u64::from(level + layer * twin_levels.max(1));
+            crate::host::listtrace::copy_texture(
+                "copy into a texture's twin",
+                &list.list,
+                other,
+                (x, y, z),
+                from.resource as usize,
+                if from.kind == FOOTPRINT { u32::MAX } else { from.footprint.offset as u32 },
+            );
             // SAFETY: as above; the twin is laid out as the destination.
             unsafe {
                 list.list.CopyTextureRegion(
@@ -1923,6 +1941,7 @@ extern "system" fn resolve(
         unsafe {
             let (a, b) = (to.GetDesc(), from.GetDesc());
             let format = if crate::resource::stands_in(dst) { a.Format } else { DXGI_FORMAT(format as i32) };
+            crate::host::listtrace::resolve("resolve subresource", &list.list, to, dst_sub, from, src_sub);
             if (a.Width, a.Height) == (b.Width, b.Height) {
                 list.list
                     .ResolveSubresource(to, dst_sub, from, src_sub, format);

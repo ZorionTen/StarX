@@ -394,6 +394,7 @@ pub(crate) fn mapped(device: &ID3D12Device) -> windows::core::Result<()> {
             })?;
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
             let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None)?;
+            listtrace::copy_buffer("aside", &list, &to, 0, &from, 0, 16);
             list.CopyBufferRegion(&to, 0, &from, 0, 16);
             list.Close()?;
             *aside = Some(Aside {
@@ -473,6 +474,7 @@ pub(crate) fn with_copy_queue_sync(
             })?;
             let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY)?;
             let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None)?;
+            listtrace::copy_buffer("aside", &list, &to, 0, &from, 0, 16);
             list.CopyBufferRegion(&to, 0, &from, 0, 16);
             list.Close()?;
             *aside = Some(Aside {
@@ -6446,6 +6448,7 @@ mod fill_wait;
 pub(crate) mod indirects;
 mod font;
 mod lazy;
+pub(crate) mod listtrace;
 #[cfg(test)]
 mod membench;
 pub(crate) mod gaps;
@@ -7230,6 +7233,7 @@ impl Host {
                         if own.is_none() && !ranges.is_empty() {
                             if let Some(staging) = staging {
                                 for &(a, b) in ranges.iter() {
+                                    listtrace::copy_buffer("shadow to its card copy", &list, &shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
                                     list.CopyBufferRegion(&shadow.buffer, a as u64, staging, a as u64, (b - a) as u64);
                                 }
                             } else {
@@ -7621,6 +7625,7 @@ impl Host {
             // SAFETY: the ranges are inside the mirror and the new mapping fits their sum.
             unsafe {
                 std::ptr::copy_nonoverlapping(source.add(a), mapped.add(offset), b - a);
+                listtrace::copy_buffer("dirty ranges of a private mirror", list, destination, a as u64, &upload, offset as u64, (b - a) as u64);
                 list.CopyBufferRegion(destination, a as u64, &upload, offset as u64, (b - a) as u64);
             }
             offset += b - a;
@@ -7954,6 +7959,7 @@ impl Host {
                 allocator.Reset()?;
                 list.Reset(&allocator, None)?;
                 for (shadow, lo, hi, at) in check.as_ref().map_or(&pieces, |c| &c.copies) {
+                    listtrace::copy_buffer("pieces fetched back", &list, &buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
                     list.CopyBufferRegion(&buffer, *at, &shadow.buffer, *lo as u64, (*hi - *lo) as u64);
                 }
                 list.Close()?;
@@ -8403,6 +8409,7 @@ impl Host {
                     allocator.Reset()?;
                     list.Reset(allocator, None)?;
                     for &(i, lo, hi, at) in &pieces {
+                        listtrace::copy_buffer("what shaders wrote, fetched", &list, fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                         list.CopyBufferRegion(fetched, at, &plan.ranges[i].shadow.buffer, lo as u64, (hi - lo) as u64);
                     }
                     list.Close()?;
@@ -10031,12 +10038,17 @@ impl HostList {
             let count = (self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32).min(STAMPS - 1);
             // SAFETY: an open list, our heap and read-back buffer.
             unsafe {
+                listtrace::end_query(&self.list, heap, D3D12_QUERY_TYPE_TIMESTAMP, count);
+                listtrace::resolve_queries(&self.list, heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back);
                 self.list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, count);
                 self.list.ResolveQueryData(heap, D3D12_QUERY_TYPE_TIMESTAMP, 0, count + 1, back, 0);
             }
         }
         // SAFETY: our list.
         if let Err(e) = unsafe { self.list.Close() } {
+            // What the list recorded, which the debug layer would name
+            // (`VICTORY_LIST_TRACE=1`: it cannot run here).
+            listtrace::dump(&self.list, crate::frame::current());
             fail(format_args!(
                 "a host command list did not close ({e}): a command recorded into it was invalid"
             ));
@@ -10275,6 +10287,9 @@ impl HostList {
             self.meter
                 .store(crate::cardmeter::begin(&self.list, crate::cardmeter::Kind::Lists).raw(), Ordering::Relaxed);
         }
+        // A recording of its own starts here (`VICTORY_LIST_TRACE=1`): what
+        // it recorded before belongs to the recording before.
+        listtrace::began(&self.list);
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::ResetNs, started.elapsed().as_nanos() as u64);
     }
@@ -10907,6 +10922,7 @@ impl HostList {
             let started = std::time::Instant::now();
             let at = self.notes.lock().unwrap_or_else(|e| e.into_inner()).len() as u32;
             if let Some((heap, _)) = self.stamps() && at < STAMPS - 1 {
+                listtrace::end_query(&self.list, heap, D3D12_QUERY_TYPE_TIMESTAMP, at);
                 // SAFETY: an open list and our query heap.
                 unsafe { self.list.EndQuery(heap, D3D12_QUERY_TYPE_TIMESTAMP, at) };
             }
@@ -11419,6 +11435,7 @@ impl HostList {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
+            listtrace::copy_buffer("card budget out", &self.list, mapped, offset + 4, card, 4, 16);
             self.list.CopyBufferRegion(mapped, offset + 4, card, 4, 16);
             crate::barstat::rb(&self.list, &[transition(
                 card,
@@ -16302,6 +16319,7 @@ pub(crate) fn bind_defrag_counter(list: &ID3D12GraphicsCommandList) -> Option<u6
     if !counter.armed {
         // SAFETY: the list is open and records this before the dispatch that adds.
         unsafe {
+            listtrace::copy_buffer("defrag counter armed", list, &counter.gpu, 0, &counter.upload, 0, 16);
             list.CopyBufferRegion(&counter.gpu, 0, &counter.upload, 0, 16);
             crate::barstat::rb(list, &[transition(
                 &counter.gpu,
@@ -16374,6 +16392,7 @@ impl Host {
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
                 D3D12_RESOURCE_STATE_COPY_SOURCE,
             )]);
+            listtrace::copy_buffer("defrag counters read", &list, &counter.readback, 0, &counter.gpu, 0, 16);
             list.CopyBufferRegion(&counter.readback, 0, &counter.gpu, 0, 16);
             list.Close().ok()?;
             self.queue.ExecuteCommandLists(&[Some(list.cast().ok()?)]);

@@ -576,6 +576,7 @@ impl HostList {
                         return false;
                     };
                     unsafe {
+                        listtrace::copy_buffer("placed copy through a between buffer", &self.list, &between, 0, &from.buffer, offset, len as u64);
                         self.list.CopyBufferRegion(&between, 0, &from.buffer, offset, len as u64);
                         if narrow {
                             let mut mid = [
@@ -608,16 +609,21 @@ impl HostList {
                             crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                             wait_for_all(host, &self.list);
                         }
+                        listtrace::copy_buffer("placed copy out of a between buffer", &self.list, &to.buffer, at, &between, 0, len as u64);
                         self.list.CopyBufferRegion(&to.buffer, at, &between, 0, len as u64);
                     }
                 } else {
+                    listtrace::copy_buffer("placed copy", &self.list, &to.buffer, at, &from.buffer, offset, len as u64);
                     unsafe { self.list.CopyBufferRegion(&to.buffer, at, &from.buffer, offset, len as u64) };
                 }
                 STATS[2].fetch_add(1, Ordering::Relaxed);
             }
-            (None, Some((from, offset, _))) => unsafe {
-                self.list.CopyBufferRegion(&to.buffer, at, from, *offset, len as u64);
-            },
+            (None, Some((from, offset, _))) => {
+                listtrace::copy_buffer("placed copy of upload memory", &self.list, &to.buffer, at, from, *offset, len as u64);
+                unsafe {
+                    self.list.CopyBufferRegion(&to.buffer, at, from, *offset, len as u64)
+                }
+            }
             (None, None) => return false,
         }
         if narrow {
@@ -743,6 +749,7 @@ impl HostList {
                 )]);
             }
             wait_for_all(host, &self.list);
+            listtrace::copy_buffer("placed constants", &self.list, &cbv_buf, at, &from.buffer, from.offset(src as u64), len as u64);
             self.list.CopyBufferRegion(&cbv_buf, at, &from.buffer, from.offset(src as u64), len as u64);
             crate::barstat::rb(&self.list, &[transition(
                 &cbv_buf,
@@ -783,6 +790,7 @@ impl HostList {
                 if !ok {
                     wait_for_all(host, &self.list);
                 }
+                listtrace::copy_buffer("shader writes out of a between buffer", &self.list, &between, 0, &from.buffer, from.offset(src as u64), len as u64);
                 self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
                 let mut post = [
                     buf_barrier(
@@ -809,6 +817,7 @@ impl HostList {
                 }
             } else {
                 wait_for_all(host, &self.list);
+                listtrace::copy_buffer("shader writes into a between buffer", &self.list, &between, 0, &from.buffer, from.offset(src as u64), len as u64);
                 self.list.CopyBufferRegion(&between, 0, &from.buffer, from.offset(src as u64), len as u64);
                 crate::barstat::rb(&self.list, &[transition(&between, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
                 wait_for_all(host, &self.list);
