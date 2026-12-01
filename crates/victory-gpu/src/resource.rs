@@ -4806,6 +4806,15 @@ pub(crate) fn placed_filler_twins() -> u64 {
     PLACED_TWINS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The levels and layers [`texture_memory`] describes of texture `this`
+/// (its `MipLevels` and `DepthOrArraySize`, at least one each): what turns a
+/// copy's subresource index into a level and a layer. `None` for a buffer.
+#[cfg(windows)]
+pub(crate) fn texture_levels(this: This) -> Option<(u32, u32)> {
+    texture_memory(this)
+        .map(|(_, d)| (u32::from(d.mip_levels).max(1), u32::from(d.depth_or_array_size).max(1)))
+}
+
 /// Width, height and format of texture `this` (`None` for a buffer), for
 /// `crate::texback`'s kinds.
 #[cfg(windows)]
@@ -4933,6 +4942,50 @@ pub(crate) fn placed_twins(this: This) -> Vec<(This, u32)> {
         })
         .map(|((_, k), &r)| (r as This, k[7] >> 16))
         .collect()
+}
+
+/// Copies into a placed twin left out since the start: the copy's
+/// subresource named none of the twin's own (a `CopyTextureRegion` into a
+/// subresource past a texture's total is a command list that does not
+/// close), or the destination's shape could not be read, so its subresource
+/// number was no level and layer at all.
+#[cfg(windows)]
+pub(crate) static TWIN_SKIPS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Notes a copy into texture `dst` left out of its twin `twin` because
+/// subresource `sub` (level and layer of the destination's `dst_mips`
+/// levels) is no subresource of the twin's `twin_mips` levels of
+/// `twin_layers` slices, and counts it ([`TWIN_SKIPS`]). Anything `None`
+/// could not be read, and logs as `u64::MAX`. The first and every
+/// thousandth are logged: a list that stops closing is worth knowing of
+/// without the trace.
+#[cfg(windows)]
+pub(crate) fn twin_skip(
+    dst: This,
+    twin: This,
+    sub: u32,
+    level: Option<u32>,
+    layer: Option<u32>,
+    dst_mips: Option<u32>,
+    twin_shape: Option<(u32, u32)>,
+) {
+    const UNKNOWN: u64 = u64::MAX;
+    let n = TWIN_SKIPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if n == 1 || n.is_multiple_of(1000) {
+        tracing::warn!(
+            dst = ?dst,
+            twin = ?twin,
+            sub,
+            level = level.map_or(UNKNOWN, u64::from),
+            layer = layer.map_or(UNKNOWN, u64::from),
+            dst_mips = dst_mips.map_or(UNKNOWN, u64::from),
+            twin_mips = twin_shape.map_or(UNKNOWN, |(mips, _)| u64::from(mips)),
+            twin_layers = twin_shape.map_or(UNKNOWN, |(_, layers)| u64::from(layers)),
+            skipped = n,
+            "copy into a texture's twin left out: its subresource is none of the twin's"
+        );
+    }
 }
 
 /// The resource for a texture placed at `address` with the resource

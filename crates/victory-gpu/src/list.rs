@@ -1554,6 +1554,54 @@ pub(crate) struct CopyLocation {
     footprint: crate::resource::PlacedFootprint,
 }
 
+/// Where a copy of subresource `sub` of a destination of `dst_mips` levels
+/// lands in a twin of `twin_mips` levels of `twin_layers` slices: the
+/// destination's level and layer, the twin's subresource index of them, the
+/// twin's own levels, layers and total subresources.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TwinSub {
+    level: u32,
+    layer: u32,
+    twin_mips: u32,
+    twin_layers: u32,
+    offset: u32,
+    total: u32,
+}
+
+#[cfg(windows)]
+impl TwinSub {
+    /// Whether the twin has that subresource: `CopyTextureRegion` into one
+    /// past its total leaves a command list that does not close.
+    fn fits(&self) -> bool {
+        self.level < self.twin_mips && self.layer < self.twin_layers && self.offset < self.total
+    }
+}
+
+/// The twin side of a copy into subresource `sub` of a destination of
+/// `dst_mips` levels (`None`: its shape could not be read), in a twin of
+/// `twin_mips` levels of `twin_layers` slices: `None` where the number is
+/// no subresource of `dst_mips` levels (an unknown shape) or the twin has
+/// none to speak of.
+#[cfg(windows)]
+fn twin_subresource(
+    sub: u32,
+    dst_mips: Option<u32>,
+    (twin_mips, twin_layers): (u32, u32),
+) -> Option<TwinSub> {
+    let (dst_mips, twin_mips, twin_layers) = (dst_mips?, twin_mips.max(1), twin_layers.max(1));
+    let (level, layer) = (sub % dst_mips, sub / dst_mips);
+    let total = twin_mips * twin_layers;
+    Some(TwinSub {
+        level,
+        layer,
+        twin_mips,
+        twin_layers,
+        offset: level + layer * twin_mips,
+        total,
+    })
+}
+
 /// Texture to texture on the GPU; buffer to texture through an upload
 /// buffer filled at submission. Texture to buffer (read back) is not done
 /// yet.
@@ -1570,7 +1618,9 @@ extern "system" fn copy_texture_region(
     with_state(this, |_, state| state.wrote());
     #[cfg(windows)]
     {
-        use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
+        use windows::Win32::Graphics::Direct3D12::{
+            D3D12_BOX, D3D12_RESOURCE_DIMENSION_TEXTURE3D, D3D12_TEXTURE_COPY_LOCATION,
+        };
         use windows::core::Interface;
         const FOOTPRINT: u32 = 1;
         // SAFETY: the title passes both locations (null is tolerated).
@@ -1784,15 +1834,52 @@ extern "system" fn copy_texture_region(
         };
         // Views placed over the destination before this copy have resources
         // of their own (`crate::resource::placed_twins`): they get the copy too.
-        let dst_levels = crate::resource::texture_memory(dst.resource).map_or(1, |(_, d)| {
-            // SAFETY: 56 bytes in the description's layout.
-            (unsafe { std::ptr::from_ref(&d).cast::<[u32; 14]>().read_unaligned() }[7] >> 16).max(1)
-        });
-        for (twin, twin_levels) in crate::resource::placed_twins(dst.resource) {
-            // The same level and layer in the twin, which may have fewer levels.
+        // The destination's own levels are what turn the copy's subresource
+        // into a level and a layer. Where its description cannot be read the
+        // number is no level and layer at all: a guess of one level reads it
+        // as a layer, which copied into subresource 8 of a texture of 8 and
+        // left a command list that did not close.
+        let dst_mips = crate::resource::texture_levels(dst.resource).map(|(mips, _)| mips);
+        for (twin, _) in crate::resource::placed_twins(dst.resource) {
             let sub = dst.footprint.offset as u32;
-            let (level, layer) = (sub % dst_levels, sub / dst_levels);
-            if level >= twin_levels.max(1) {
+            let Some(other) = crate::resource::host_resource(twin) else { continue };
+            // The twin is a live resource of ours: its own description is
+            // what `CopyTextureRegion` checks the subresource against, not
+            // the destination's.
+            // SAFETY: a live resource.
+            let d = unsafe { other.GetDesc() };
+            let twin_mips = u32::from(d.MipLevels).max(1);
+            // A 3D texture's subresources are its levels: its depth is not
+            // a layer.
+            let twin_layers = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
+                1
+            } else {
+                u32::from(d.DepthOrArraySize).max(1)
+            };
+            // The same level and layer in the twin, which may have fewer
+            // levels and layers than the destination.
+            let Some(at) = twin_subresource(sub, dst_mips, (twin_mips, twin_layers)) else {
+                crate::resource::twin_skip(
+                    dst.resource,
+                    twin,
+                    sub,
+                    None,
+                    None,
+                    dst_mips,
+                    Some((twin_mips, twin_layers)),
+                );
+                continue;
+            };
+            if !at.fits() {
+                crate::resource::twin_skip(
+                    dst.resource,
+                    twin,
+                    sub,
+                    Some(at.level),
+                    Some(at.layer),
+                    dst_mips,
+                    Some((twin_mips, twin_layers)),
+                );
                 continue;
             }
             // All of its levels, as the destination has (a copy made of the
@@ -1800,13 +1887,12 @@ extern "system" fn copy_texture_region(
             if !crate::texture::host_wrote(twin as usize) {
                 crate::resource::want_level(twin, 0);
             }
-            let Some(other) = crate::resource::host_resource(twin) else { continue };
             crate::texture::host_written(twin);
             crate::texture::host_write_listed(list, twin);
             ensure_state(list, twin, COPY_DEST);
             let mut location = dst;
             location.resource = other.as_raw().cast_const().cast();
-            location.footprint.offset = u64::from(level + layer * twin_levels.max(1));
+            location.footprint.offset = u64::from(at.offset);
             crate::host::listtrace::copy_texture(
                 "copy into a texture's twin",
                 &list.list,
@@ -4533,5 +4619,57 @@ mod tests {
         // Split sync flag is stripped; unknown bits fall back to SYNC_ALL (1).
         assert_eq!(safe_sync(0x80 | 0x8000_0000), 0x80);
         assert_eq!(safe_sync(0x0001_0000), 1);
+    }
+
+    /// A copy into a placed twin lands on the same subresource it always
+    /// did where the twin has it, and on none where it does not: an index
+    /// the twin has no level and layer for, or none on a destination whose
+    /// own shape could not be read (the `map_or(1, ...)` fallback read it as
+    /// a layer, and copied into subresource 8 of a texture of 8).
+    #[cfg(windows)]
+    #[test]
+    fn twin_subresources_stay_inside_the_twin() {
+        const DST_MIPS: u32 = 8;
+        /// The subresource `sub` was copied into before: level, layer, and
+        /// `level + layer * twin_mips`.
+        let old = |sub: u32, twin_mips: u32| {
+            let (level, layer) = (sub % DST_MIPS, sub / DST_MIPS);
+            (level, layer, level + layer * twin_mips)
+        };
+
+        // (a) In range: same subresource as before, in a twin of more layers
+        // than levels.
+        for sub in [0, 5, 7, 8, 11, 15] {
+            let (level, layer, offset) = old(sub, 8);
+            let at = twin_subresource(sub, Some(DST_MIPS), (8, 2)).expect("subresource of 8 levels");
+            assert_eq!((at.level, at.layer, at.offset), (level, layer, offset), "sub {sub}");
+            assert!(at.fits());
+        }
+        // A twin of one level and 8 layers: its first level of each layer,
+        // as before, and a level past its one: skipped, as before.
+        let at = twin_subresource(0, Some(DST_MIPS), (1, 8)).expect("subresource of 8 levels");
+        assert_eq!((at.level, at.layer, at.offset, at.total), (0, 0, 0, 8));
+        assert!(at.fits());
+        let at = twin_subresource(3, Some(DST_MIPS), (1, 8)).expect("a level index");
+        assert_eq!((at.level, at.layer, at.offset), (3, 0, 3));
+        assert!(!at.fits());
+
+        // (b) A layer the twin does not have: skipped.
+        let at = twin_subresource(DST_MIPS, Some(DST_MIPS), (8, 1)).expect("a layer index");
+        assert_eq!((at.level, at.layer, at.offset), (0, 1, 8));
+        assert!(!at.fits());
+
+        // (c) An offset at the twin's total: the crash's shape, `sub` 8 of a
+        // destination of one level, a twin of one level and 8 layers.
+        let at = twin_subresource(8, Some(1), (1, 8)).expect("a layer index");
+        assert_eq!((at.level, at.layer, at.offset, at.total), (0, 8, 8, 8));
+        assert!(!at.fits());
+        // And where the offset alone reaches the total.
+        let at = twin_subresource(2, Some(2), (2, 1)).expect("a layer index");
+        assert_eq!((at.level, at.layer, at.offset, at.total), (0, 1, 2, 2));
+        assert!(!at.fits());
+
+        // (d) The destination's shape unread: no subresource to copy into.
+        assert!(twin_subresource(8, None, (1, 8)).is_none());
     }
 }
