@@ -22,6 +22,16 @@
 //! under it nothing is refused for that alone, compiles are let start one at
 //! a time. A floor of 3072 refused 4,182 compiles in one run.
 //!
+//! The commit left is counted as `crate::residency` counts it: the limit of
+//! the moment plus what the pagefiles may still grow by
+//! (`residency::available_commit`, `VICTORY_COMMIT_GROWTH=0` for the limit
+//! alone). Counted from the limit of the moment alone (`ullAvailPageFile`),
+//! a system-managed pagefile kept the guard at its floor through the whole
+//! world load: 1,325 to 1,354 compiles put off in each of three runs (RTX
+//! 5080, 32 GB, Series X, 1440p and 4K), the draws of those pipelines dropped
+//! and the game at 0.1 to 0.2 fps, with 3.9 GB left under the limit of the
+//! moment while the residency pass saw 83 GB that could still be committed.
+//!
 //! shortcut: the figures are the system's, read when asked, with no
 //! reservation: two threads that ask together can both be let through. The
 //! floors are large against any one compile, which covers that.
@@ -38,7 +48,8 @@ pub(crate) struct Figures {
     pub(crate) physical: u64,
     /// Physical memory available now.
     pub(crate) free_physical: u64,
-    /// Commit that can still be promised (the commit limit less the commit).
+    /// Commit that can still be promised: the commit limit less the commit,
+    /// plus what the pagefiles may still grow by.
     pub(crate) free_commit: u64,
 }
 
@@ -101,7 +112,7 @@ pub(crate) fn decide(size: u64, figures: Option<Figures>, floors: Floors) -> Ver
 /// The system's figures now (`crate::residency`'s own query).
 pub(crate) fn figures_now() -> Option<Figures> {
     let m = crate::residency::memory_status()?;
-    Some(Figures { physical: m.ullTotalPhys, free_physical: m.ullAvailPhys, free_commit: m.ullAvailPageFile })
+    Some(Figures { physical: m.ullTotalPhys, free_physical: m.ullAvailPhys, free_commit: crate::residency::available_commit(&m) })
 }
 
 /// The floors of this run.
@@ -124,8 +135,15 @@ pub(crate) fn floors() -> Floors {
 /// Compiles refused (put off), since the start.
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 
-/// Counts compiles that the gate did not start and logs the first and each
-/// power of two after it.
+thread_local! {
+    /// Set when a compile on this thread was refused for the PC's memory
+    /// ([`take_deferred`]).
+    static DEFERRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A compile the gate (`crate::compilemem`) did not let start: counted, said
+/// in the log (the first, and every power of two after), and told to the
+/// pipeline's maker, which makes the pipeline again later.
 pub(crate) fn refuse_compile(what: &str, verdict: Verdict, figures: Option<Figures>) {
     let n = REFUSED.fetch_add(1, Ordering::Relaxed) + 1;
     if n == 1 || n.is_power_of_two() {
@@ -138,6 +156,26 @@ pub(crate) fn refuse_compile(what: &str, verdict: Verdict, figures: Option<Figur
             "memory guard: a compile is put off (it is made again later; the process goes on)"
         );
     }
+    DEFERRED.set(true);
+}
+
+/// Whether a compile on this thread was refused by the guard since the last
+/// call. A pipeline whose compile was refused so is not refused for good: it
+/// is made again later (`pipeline::make`).
+pub(crate) fn take_deferred() -> bool {
+    DEFERRED.replace(false)
+}
+
+/// Whether a compile on this thread was refused since [`take_deferred`]
+/// (looked at, not taken).
+pub(crate) fn deferred() -> bool {
+    DEFERRED.get()
+}
+
+/// The error a refused compile gives: what the driver itself gives when it
+/// finds no memory.
+pub(crate) fn refusal() -> windows::core::Error {
+    windows::core::Error::from(windows::Win32::Foundation::E_OUTOFMEMORY)
 }
 
 #[cfg(test)]
@@ -198,5 +236,15 @@ mod tests {
         let commit_only = floors_of(Some("0"), None);
         assert_eq!(decide(0, figures(0, 40 * GB), commit_only), Verdict::Allow);
         assert_eq!(decide(0, figures(40 * GB, 0), commit_only), Verdict::Commit);
+    }
+
+    #[test]
+    fn a_compile_refused_for_memory_is_told_to_its_maker_once() {
+        super::take_deferred();
+        assert!(!super::deferred());
+        super::refuse_compile("a test", Verdict::Commit, figures(GB, 2 * GB));
+        assert!(super::deferred(), "looking does not take it");
+        assert!(super::take_deferred(), "refused: told");
+        assert!(!super::take_deferred(), "and taken");
     }
 }
