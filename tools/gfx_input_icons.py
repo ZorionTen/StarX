@@ -38,13 +38,25 @@ placed by each sprite that needs it (`shared shapes:` in the summary). If the co
 movie passes `--size`, `--both` narrows the key box 34 -> 32 -> 30, then drops the
 shoulder letters, then the stick centre dots, printing each attempt's size.
 
+`--both-wide` is `--both` at the size the prompt row can actually take. The title's stage
+is 1920x1080 and a row advances 64 units per prompt, but that slot is not a clip: art
+wider than 64 units is drawn and simply overlaps the neighbouring prompt's text, and the
+row leaves 33 units before a slot and 50 after it. So `--both-wide` keeps the badge at the
+slot's left edge (canvas x 0..36, 1.38x the `--both` badge, so its letters, stroke widths,
+ring radii and mark sizes all scale with the box) and fits the key art into x 40..94
+(54 wide) x 56 tall, both vertically centred. That uses the 30 spare units after the slot
+and none of the 33 before it, so nothing is drawn at negative x. The summary prints the
+canvas span of one sprite and the minimum x over every emitted shape's bounds. If the
+composed movie passes `--size`, the key box ladders 54 -> 50 -> 46 and then the badge
+36 -> 32, printing each attempt's size.
+
 The result is written next to its input and is the user's own derived file; it never
 belongs in the repository (it carries the retail movie's AS3 bytecode).
 
 Usage:
     python -I tools/gfx_input_icons.py <data.rpf> <out.gfx> --font <BarlowCondensed-SemiBold.ttf>
                                        [--offset 293433344] [--size 28148]
-                                       [--bindings <bindings.ini>] [--both]
+                                       [--bindings <bindings.ini>] [--both | --both-wide]
 
 `--font` is a copy of your own: Barlow Condensed SemiBold (SIL Open Font License), not in
 this repository. Any font that has the letters, digits and words used below works; the
@@ -897,6 +909,30 @@ def exports_of(payload):
     return out
 
 
+def shape_rect(payload):
+    """(x0, x1, y0, y1) canvas px of a DefineShape3's own bounds rect."""
+    bits = "".join(format(b, "08b") for b in payload[2:2 + 32])
+    nb = int(bits[:5], 2)
+    if not 2 <= nb <= 31:
+        return 0.0, 0.0, 0.0, 0.0
+    vals, p = [], 5
+    for _ in range(4):
+        s = bits[p:p + nb]
+        p += nb
+        v = int(s, 2)
+        vals.append((v - (1 << nb) if s[0] == "1" else v) / TW)
+    return vals[0], vals[1], vals[2], vals[3]
+
+
+def emitted_bounds(movie):
+    """(min x, max x, shape count) over every DefineShape3 the movie emits, canvas px."""
+    head_len = 8 + ((5 + (movie[8] >> 3) * 4 + 7) // 8) + 4
+    rects = [shape_rect(pl) for code, pl, _ in tags(movie, head_len) if code == 32]
+    if not rects:
+        return 0.0, 0.0, 0
+    return min(r[0] for r in rects), max(r[1] for r in rects), len(rects)
+
+
 # The title lays a prompt row out with a fixed 64x64 slot per glyph, whatever its art
 # (measured: a 27 px pad glyph and a 64 px key put every label at the same x). Around a
 # slot there are 33 canvas units to the label before it and 50 to the label after it
@@ -922,6 +958,25 @@ BADGE_DOT = 3.0        # stick ring's centre dot radius
 KEY_X = 29.0           # key art box, canvas px: x 29..63
 KEY_W = 34.0
 KEY_H = 56.0
+
+# --both-wide: the badge sits on the slot's left edge and the key art takes the spare room
+# after it. The row has 50 canvas units there and none to the left of 0, so nothing is
+# drawn at negative x, and the 1.38x badge is exactly the slot's own 64 wide plus the
+# overhang the row tolerates.
+WIDE_BADGE_W = 36.0    # badge box, canvas px: x 0..36 (1.38x the 26 of --both)
+WIDE_BADGE_DX = 0.1    # keeps every emitted bounds rect at x >= 0 (bounds carry a pad)
+WIDE_KEY_X = 40.0      # key art box, canvas px: x 40..94
+WIDE_KEY_W = 54.0
+WIDE_TARGET = RETAIL_SIZE - 256   # 27892: under the stream, with room to spare
+
+
+def badge_wide(layers, width=WIDE_BADGE_W, dx=WIDE_BADGE_DX):
+    """Re-author a --both badge `width` wide: letters, stroke widths, ring radii and
+    mark sizes all scale with the box, and the box's left edge lands on `dx`."""
+    f = width / BADGE_W
+    return [(fill, (line[0] * f, line[1]) if line else None,
+             transform(contours, f, f, -BADGE_X * f + dx, BADGE_CY * (1 - f)))
+            for fill, line, contours in layers]
 
 
 def canvas_layers(layers):
@@ -1039,12 +1094,17 @@ def art_key(layers):
                  for fill, line, contours in layers)
 
 
-def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots=True):
-    """Compose the movie; returns (unpadded movie, rows, notes, shared shape count).
+def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots=True,
+          wide=False, badge_w=WIDE_BADGE_W, badge_dx=WIDE_BADGE_DX):
+    """Compose the movie; returns (unpadded movie, rows, notes, shared shape count,
+    spans, bounds).
 
     `bindings` is {ini name: first key} from `parse_bindings`, or None for the stand-in
     pad. `both` draws the pad badge beside the key art and shares every identical shape
-    between sprites; `box`, `letters` and `dots` are the --both fallbacks.
+    between sprites; `box`, `letters` and `dots` are the --both fallbacks. `wide` is the
+    --both-wide layout: badge x 0..`badge_w`, key art x WIDE_KEY_X.. at `box` wide.
+    `spans` maps glyph -> (badge x0, badge x1, key x0, key x1) in canvas px, and `bounds`
+    is (min x, max x, shapes) over every emitted shape.
     """
     head_len = 8 + ((5 + (retail[8] >> 3) * 4 + 7) // 8) + 4
     all_tags = list(tags(retail, head_len))
@@ -1065,7 +1125,7 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
         raise SystemExit("exports that are not sprites: %r" % missing)
     ids = [max_id + 1]
     shared, shared_tags = {}, []
-    art, rows, notes = {}, [], []
+    art, rows, notes, spans = {}, [], [], {}
 
     def shape_id(layers, sx, tx):
         """Id of this exact art at this exact place, written once."""
@@ -1087,11 +1147,17 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
         pad = PAD_NAME.get(n, "-")
         if both:
             badge, kind = badge_layers(font, n, letters, dots)
+            if wide:
+                badge = badge_wide(badge, badge_w, badge_dx)
+            key_x = WIDE_KEY_X if wide else KEY_X
             bid = shape_id(canvas_layers(badge), K, 0.0)
             key, (x0, y0, x1, y1) = fit_layers(layers, box, KEY_H)
-            kid = shape_id(key, K, KEY_X - x0 * K)
+            kid = shape_id(key, K, key_x - x0 * K)
             art[cid] = tag(39, struct.pack("<HH", cid, sprite_header[cid])
                            + place(1, bid) + place(2, kid) + tag(0, b""))
+            if wide:
+                bx0, by0, bx1, by1 = layer_bounds(badge)
+                spans[n] = (bx0, bx1, key_x, key_x + (x1 - x0) * K)
             rows.append((n, pad, label, int(round((x1 - x0) * K)),
                          int(round((y1 - y0) * K)), kind))
             continue
@@ -1119,8 +1185,8 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
     stage = retail[8:head_len]
     movie = b"".join(body)
     total = 8 + len(stage) + len(movie)
-    return (b"GFX" + retail[3:4] + struct.pack("<I", total) + stage + movie, rows, notes,
-            len(shared_tags))
+    out = b"GFX" + retail[3:4] + struct.pack("<I", total) + stage + movie
+    return out, rows, notes, len(shared_tags), spans, emitted_bounds(out)
 
 
 def main(argv):
@@ -1135,6 +1201,9 @@ def main(argv):
                     help="label each prompt with the first key bound in this bindings.ini")
     ap.add_argument("--both", action="store_true",
                     help="pad badge and key art in the same 64x64 slot")
+    ap.add_argument("--both-wide", action="store_true",
+                    help="pad badge and key art side by side, at the size the prompt row "
+                         "can take (badge x 0..36, key art x 40..94)")
     a = ap.parse_args(argv)
     if a.carved:
         retail = open(a.rpf, "rb").read()
@@ -1146,28 +1215,53 @@ def main(argv):
         raise SystemExit("no GFX movie at that offset")
     font = Font(a.font)
     bindings = parse_bindings(a.bindings) if a.bindings else None
+    wide = a.both_wide
     if a.both:
         steps = [("key art box %gx%g" % (w, KEY_H), dict(box=w)) for w in
                  (KEY_W, KEY_W - 2, KEY_W - 4)]
         steps.append(("shoulder letters dropped", dict(box=KEY_W - 4, letters=False)))
         steps.append(("centre dots dropped", dict(box=KEY_W - 4, letters=False, dots=False)))
         for label, opts in steps:
-            movie, rows, notes, nshapes = build(retail, font, bindings, True, **opts)
+            movie, rows, notes, nshapes, spans, bounds = build(retail, font, bindings, True, **opts)
             print("%s: %d bytes" % (label, len(movie)))
             if len(movie) <= BOTH_TARGET:
                 break
+    elif wide:
+        steps = [(WIDE_KEY_W, WIDE_BADGE_W), (WIDE_KEY_W - 4, WIDE_BADGE_W),
+                 (WIDE_KEY_W - 8, WIDE_BADGE_W), (WIDE_KEY_W - 8, WIDE_BADGE_W - 4)]
+        for kw, bw in steps:
+            dx = WIDE_BADGE_DX
+            while True:
+                movie, rows, notes, nshapes, spans, bounds = build(
+                    retail, font, bindings, True, box=kw, wide=True, badge_w=bw, badge_dx=dx)
+                if bounds[0] >= 0.0 or dx >= WIDE_BADGE_DX + 0.4:
+                    break
+                dx += 0.05
+            print("mode=both-wide key art box %gx%g badge %g wide%s: %d bytes"
+                  % (kw, KEY_H, bw, "" if dx == WIDE_BADGE_DX else " inset %g" % dx,
+                     len(movie)))
+            if len(movie) <= WIDE_TARGET:
+                break
     else:
-        movie, rows, notes, nshapes = build(retail, font, bindings, False)
+        movie, rows, notes, nshapes, spans, bounds = build(retail, font, bindings, False)
     for note in notes:
         print(note)
-    if bindings is not None or a.both:
+    if bindings is not None or a.both or wide:
         for n, pad, key, w, h, badge in sorted(rows):
             print("n=%d pad=%s key=%s key_art=%dx%d badge=%s" % (n, pad, key, w, h, badge))
-    if a.both:
+    if a.both or wide:
         print("shared shapes: %d" % nshapes)
+    if wide:
+        rep = min(sorted(spans), key=lambda k: (round(spans[k][0], 2), -(spans[k][3] - spans[k][2])))
+        bx0, bx1, kx0, kx1 = spans[rep]
+        print("span (n=%d): badge %.2f..%.2f key art %.2f..%.2f union %.2f..%.2f"
+              % (rep, bx0, bx1, kx0, kx1, min(bx0, kx0), max(bx1, kx1)))
+        print("emitted shape bounds: x %.2f..%.2f over %d shapes (min x %.2f)"
+              % (bounds[0], bounds[1], bounds[2], bounds[0]))
     unpadded = len(movie)
     total = unpadded
-    print("unpadded content: %d of %d" % (unpadded, a.size))
+    print("unpadded content: %d of %d%s"
+          % (unpadded, a.size, " (mode=both-wide)" if wide else ""))
     if a.size is not None:
         if total > a.size:
             raise SystemExit("movie is %d bytes, more than the %d the title reads"

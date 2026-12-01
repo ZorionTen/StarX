@@ -1357,6 +1357,9 @@ pub(crate) fn prepare(o: &Play) -> Result<Ready> {
     // Where the menu saves, and how it starts the title again: with this start's options.
     s.insert("VICTORY_MENU_FILE".to_owned(), menu_file.to_string_lossy().into_owned());
     set_restart(&mut s, &program, &exe, o);
+    // What the launcher set itself (`set VICTORY_X=1` in its window) and the
+    // sweep leaves: it runs, so the header is where it must be named.
+    inherited(&mut s);
     let log = log_file(&home.join("logs"))?;
     let console = if series_s { "series-s" } else { "series-x" };
     let line: Vec<String> = s.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -1460,6 +1463,29 @@ fn restart_args(o: &Play) -> String {
 /// lookups.
 fn leftovers(names: impl Iterator<Item = String>) -> Vec<String> {
     names.filter(|k| stale_switch(k)).collect()
+}
+
+/// Adds the `VICTORY_...` variables this start found in its environment and
+/// the sweep leaves ([`KEPT`]): the layer reads them, so the log's header
+/// must name them. A name [`SETTINGS`], the menu or `--set` already gives a
+/// value keeps it: the environment is replaced by the settings after the
+/// header is written, so theirs is what runs.
+///
+/// A launcher's own `set VICTORY_TEXTURE_MAX_DIM=1024` is in none of those
+/// three, and being kept it survived the sweep and took effect, but nothing
+/// here listed it: every run's header left out exactly the switches the
+/// launcher had set itself and nothing else had a value for
+/// (VICTORY_SWEEP_AHEAD, VICTORY_LIST_TRACE among them).
+fn inherited(s: &mut BTreeMap<String, String>) {
+    for (name, value) in std::env::vars_os() {
+        let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) else {
+            continue;
+        };
+        if stale_switch(&name) {
+            continue;
+        }
+        s.entry(name).or_insert(value);
+    }
 }
 
 /// After a start that went wrong in a window of its own (a double click):

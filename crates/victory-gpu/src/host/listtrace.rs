@@ -21,6 +21,7 @@
 //! Off (the default: `VICTORY_LIST_TRACE` unset, or not `1`) every site pays
 //! one load of the switch and returns.
 use super::*;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 /// How many of the last commands recorded are kept: a frame's worth.
@@ -29,8 +30,12 @@ pub(crate) const KEPT: usize = 8192;
 /// How many of a list's commands a dump writes out, the newest ones.
 const SHOWN: usize = 256;
 
-/// How many lists' sums are kept ([`Ring::totals`]).
-const LISTS: usize = 4096;
+/// How many lists' sums are kept ([`Ring::totals`]): far more than a
+/// recording names (some 200 lists close a frame, and a list address is only
+/// reused after its sum was reset). A run that reaches this is not one a
+/// trace is read for, and even then only the list that has gone longest
+/// without recording has its sum let go.
+const LISTS: usize = 65536;
 
 /// A copy ran past the end of a buffer, or named a subresource the texture
 /// does not have: the entry's `flags` word's bit 0.
@@ -84,6 +89,24 @@ const EMPTY: Entry = Entry {
 
 const _: () = assert!(std::mem::size_of::<Entry>() == 88);
 
+/// What one list has recorded in the current recording.
+#[derive(Clone, Copy)]
+struct Totals {
+    /// Its commands.
+    operations: u64,
+    /// The bytes its `copy_buffer`s moved.
+    bytes: u64,
+    /// Its commands marked [`SUSPECT`].
+    suspects: u64,
+    /// The trace's number when its recording began ([`began`]), so a
+    /// recycled list's earlier recording is not counted.
+    from: u64,
+    /// The trace's number when it last recorded or was reset: when [`LISTS`]
+    /// is reached the smallest of these is let go, and a list still
+    /// recording is never that one.
+    seen: u64,
+}
+
 /// The ring, and what each list recorded in all.
 struct Ring {
     entries: [Entry; KEPT],
@@ -91,17 +114,15 @@ struct Ring {
     next: usize,
     /// How many of the slots hold a command (up to [`KEPT`]).
     filled: usize,
-    /// `(list, operations, bytes copied, suspects, from)`: the trace's number
-    /// when the list's recording began ([`began`]), so a recycled list's
-    /// earlier recording is not counted.
-    totals: Vec<(usize, u64, u64, u64, u64)>,
+    /// Each list's sums, by its address, made by its first command.
+    totals: Option<HashMap<usize, Totals>>,
 }
 
 static RING: Mutex<Ring> = Mutex::new(Ring {
     entries: [EMPTY; KEPT],
     next: 0,
     filled: 0,
-    totals: Vec::new(),
+    totals: None,
 });
 /// How many commands were recorded so far, all lists' ([`Entry::seq`]).
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -210,11 +231,18 @@ pub(crate) fn copy_texture(
 
 /// A `CopyResource`: two copies of one shape, or the list will not close on
 /// it.
+///
+/// `title` is the pair of title resources the host pair stands for, which
+/// both call sites in `crate::list` hold (the host copy of each): the
+/// addresses say which of the title's copies this one is, the descriptions
+/// say how the host pair came to differ. A whole copy names no subresource
+/// and no extent of its own, so there is none to write down.
 pub(crate) fn copy_resource(
     site: &'static str,
     list: &ID3D12GraphicsCommandList,
     dst: &ID3D12Resource,
     src: &ID3D12Resource,
+    title: (usize, usize),
 ) {
     if !on() {
         return;
@@ -223,7 +251,16 @@ pub(crate) fn copy_resource(
     if suspect {
         warn(
             site,
-            format_args!("dst {:#x} and src {:#x}", raw(dst), raw(src)),
+            format_args!(
+                "dst {:#x} [{}], src {:#x} [{}], differ={}, title dst {:#x} src {:#x}",
+                raw(dst),
+                shape(dst),
+                raw(src),
+                shape(src),
+                differing(dst, src),
+                title.0,
+                title.1
+            ),
             "a copy between resources of unlike descriptions was recorded into a host list (VICTORY_LIST_TRACE=1)",
         );
     }
@@ -360,7 +397,9 @@ pub(crate) fn released_while_named() {
         return;
     }
     RELEASED.fetch_add(1, Ordering::Relaxed);
-    RELEASED_AT.store(SEQ.load(Ordering::Relaxed), Ordering::Relaxed);
+    // The greatest, not the last one written: two threads' releases can
+    // reach their store in the other order.
+    RELEASED_AT.fetch_max(SEQ.load(Ordering::Relaxed), Ordering::Relaxed);
 }
 
 /// A list's recording began (its reset): what it recorded before is another
@@ -372,8 +411,9 @@ pub(crate) fn began(list: &ID3D12GraphicsCommandList) {
     }
     let list_raw = raw(list);
     let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(total) = ring.totals.iter_mut().find(|t| t.0 == list_raw) {
-        *total = (list_raw, 0, 0, 0, SEQ.load(Ordering::Relaxed));
+    let seq = SEQ.load(Ordering::Relaxed);
+    if let Some(total) = ring.totals.as_mut().and_then(|sums| sums.get_mut(&list_raw)) {
+        *total = Totals { operations: 0, bytes: 0, suspects: 0, from: seq, seen: seq };
     }
 }
 
@@ -387,11 +427,9 @@ pub(crate) fn dump(list: &ID3D12GraphicsCommandList, frame: u64) {
     }
     let list_raw = raw(list);
     let ring = RING.lock().unwrap_or_else(|e| e.into_inner());
-    let (recorded, bytes, suspects, from) = ring
-        .totals
-        .iter()
-        .find(|t| t.0 == list_raw)
-        .map_or((0, 0, 0, 0), |t| (t.1, t.2, t.3, t.4));
+    let sums = ring.totals.as_ref().and_then(|sums| sums.get(&list_raw)).copied();
+    let (recorded, bytes, suspects, from) =
+        sums.map_or((0, 0, 0, 0), |t| (t.operations, t.bytes, t.suspects, t.from));
     // How many of this recording's commands are still in the ring, and the
     // first of them: the boundary of what the dump can be read for.
     let mut captured = 0u64;
@@ -407,6 +445,9 @@ pub(crate) fn dump(list: &ID3D12GraphicsCommandList, frame: u64) {
         captured += 1;
     }
     let missing = recorded.saturating_sub(captured);
+    // Its sums were the ones let go for [`LISTS`]: `recorded` is nothing to
+    // read, and `complete` cannot be told (only that it is not `yes`).
+    let sums_lost = sums.is_none() && captured > 0;
     // The newest `SHOWN` of them: a failure is read for what came last.
     let skip = captured.saturating_sub(SHOWN as u64);
     let mut block = String::with_capacity(SHOWN * 96 + 128);
@@ -430,6 +471,7 @@ pub(crate) fn dump(list: &ID3D12GraphicsCommandList, frame: u64) {
         captured,
         complete = if captured == recorded { "yes" } else { "no" },
         missing,
+        sums_lost,
         earliest,
         bytes,
         suspects,
@@ -531,27 +573,31 @@ fn record(mut entry: Entry) {
     ring.next = (slot + 1) % KEPT;
     ring.filled = (ring.filled + 1).min(KEPT);
     let copied = if entry.kind == "copy_buffer" { entry.size } else { 0 };
-    let found = ring.totals.iter().position(|t| t.0 == entry.list);
-    let at = match found {
-        Some(at) => at,
-        None => {
-            if ring.totals.len() >= LISTS {
-                // A run with this many lists in it is not one a trace is
-                // read for: the sums start over.
-                ring.totals.clear();
-            }
-            // Its first command since it was made: where its recording
-            // begins ([`began`] moves that on at each reset).
-            ring.totals.push((entry.list, 0, 0, 0, entry.seq));
-            ring.totals.len() - 1
+    let totals = ring.totals.get_or_insert_with(HashMap::new);
+    if !totals.contains_key(&entry.list) && totals.len() >= LISTS {
+        // Let go of the list that has gone longest without recording. Every
+        // list still recording was seen more recently than that one, so its
+        // sums stay: the count a dump reads for the list that fails is the
+        // count of all its commands.
+        if let Some((&oldest, _)) = totals.iter().min_by_key(|(_, t)| t.seen) {
+            totals.remove(&oldest);
         }
-    };
-    let total = &mut ring.totals[at];
-    total.1 += 1;
-    total.2 += copied;
-    if entry.flags & SUSPECT != 0 {
-        total.3 += 1;
     }
+    // Its first command since it was made: where its recording begins
+    // ([`began`] moves that on at each reset).
+    let total = totals.entry(entry.list).or_insert(Totals {
+        operations: 0,
+        bytes: 0,
+        suspects: 0,
+        from: entry.seq,
+        seen: entry.seq,
+    });
+    total.operations += 1;
+    total.bytes += copied;
+    if entry.flags & SUSPECT != 0 {
+        total.suspects += 1;
+    }
+    total.seen = entry.seq;
 }
 
 /// The bytes a buffer holds, if it is one: a copy's range is checked
@@ -583,4 +629,55 @@ fn same_shape(a: &ID3D12Resource, b: &ID3D12Resource) -> bool {
         && a.MipLevels == b.MipLevels
         && a.Format == b.Format
         && a.SampleDesc.Count == b.SampleDesc.Count
+}
+
+/// A resource's description, as [`copy_resource`]'s warning writes it out.
+fn shape(resource: &ID3D12Resource) -> String {
+    // SAFETY: a live resource and a plain read of its description.
+    let d = unsafe { resource.GetDesc() };
+    format!(
+        "Dimension={} Width={} Height={} DepthOrArraySize={} MipLevels={} Format.0={} \
+         SampleDesc.Count={} Alignment={}",
+        d.Dimension.0,
+        d.Width,
+        d.Height,
+        d.DepthOrArraySize,
+        d.MipLevels,
+        d.Format.0,
+        d.SampleDesc.Count,
+        d.Alignment
+    )
+}
+
+/// The fields [`same_shape`] finds unlike, named as the warning names them
+/// (`Width,MipLevels`); empty when it finds none, which cannot happen where
+/// the warning is written. `Alignment` is written out with the
+/// descriptions but is not one of these: a whole copy need not match it,
+/// and [`same_shape`] does not ask it.
+fn differing(a: &ID3D12Resource, b: &ID3D12Resource) -> String {
+    // SAFETY: live resources and plain reads of their descriptions.
+    let (a, b) = unsafe { (a.GetDesc(), b.GetDesc()) };
+    let mut fields: Vec<&'static str> = Vec::new();
+    if a.Dimension != b.Dimension {
+        fields.push("Dimension");
+    }
+    if a.Width != b.Width {
+        fields.push("Width");
+    }
+    if a.Height != b.Height {
+        fields.push("Height");
+    }
+    if a.DepthOrArraySize != b.DepthOrArraySize {
+        fields.push("DepthOrArraySize");
+    }
+    if a.MipLevels != b.MipLevels {
+        fields.push("MipLevels");
+    }
+    if a.Format != b.Format {
+        fields.push("Format.0");
+    }
+    if a.SampleDesc.Count != b.SampleDesc.Count {
+        fields.push("SampleDesc.Count");
+    }
+    fields.join(",")
 }

@@ -1484,7 +1484,16 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             #[cfg(feature = "diagnostics")]
             list.note_op(|| format!("copy resource {src:?} to {dst:?}"));
             // SAFETY: an open list and live textures.
-            crate::host::listtrace::copy_resource("copy resource", &list.list, to, from);
+            // The host pair is what is copied; the title pair says which of
+            // the title's copies this one stands for (a warning on an unlike
+            // pair names the host descriptions, so it needs both).
+            crate::host::listtrace::copy_resource(
+                "copy resource",
+                &list.list,
+                to,
+                from,
+                (dst as usize, src as usize),
+            );
             unsafe { list.list.CopyResource(to, from) };
             // As for a region copy (`crate::resource::placed_twins`).
             for (twin, twin_levels) in crate::resource::placed_twins(dst) {
@@ -1509,7 +1518,15 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
                 crate::texture::host_write_listed(list, twin);
                 ensure_state(list, twin, COPY_DEST);
                 // SAFETY: an open list; live textures laid out alike.
-                crate::host::listtrace::copy_resource("copy resource to a twin", &list.list, other, from);
+                // The destination is the twin's host copy, so the twin is the
+                // title side of it (the source is still `src`).
+                crate::host::listtrace::copy_resource(
+                    "copy resource to a twin",
+                    &list.list,
+                    other,
+                    from,
+                    (twin as usize, src as usize),
+                );
                 unsafe { list.list.CopyResource(other, from) };
             }
         } else if let (Some((to, a)), Some((from, b))) = (
