@@ -365,3 +365,45 @@ measured **2,730 calls in 30.6 ms a frame** when it was on, and our launcher doe
 2. Same run plus `CARD_STEPS=2` + `CARD_REHASH_RUNS=1` + `JOIN_COPIES=1`.
 3. The texture group, with the queue line and MB/frame watched, one at a time.
 4. `THIN=1` + `JOIN_PARTS=8` (+ `MAP_THREADS=1`, `SOFT_VIEWS=copies`).
+
+## Correction (2026-12-01 13:30): the preset is already ours
+
+The table above was written from the launcher script alone and it is **wrong**: the launcher's
+15 lines are extra overrides, and the engine's own `play` mode sets a 48-switch preset from
+`apps/victory/src/play.rs:55` (`SETTINGS`). The run header prints the effective set, and there
+it is — `THIN=1 JOIN_PARTS=8 RELAY=2 RELAY_COPY=1 WIDE_BACK=1 CARD_REHASH_RUNS=1 JOIN_COPIES=1
+CARD_STEPS=2 CARD_BUFFERS_MIN_KB=64 INDIRECT_WINDOW=1 INDIRECT_BATCH=2 UPLOAD_AHEAD=1
+SHOW_AFTER=1 MAP_THREADS=1 TEXSPK_PASS_MS=8 PASSES_HOT=1 HELPER_PRIORITY=1 WC_NO_BACK=1
+WC_NO_BACK_MIN_KB=1024 SOFT_VIEWS=copies TEXTURE_POOL=1 RIPE_BLOCKS=0 TEXTURE_NO_WAIT=1
+TEXTURE_CATCHUP=1 TEXTURE_STAGE_MS=24 LEVELS_ON_DEMAND=0 PRELUDE_UPLOADS=1 SHOW_NEW_LATER=1
+POOL_SMALL=0 TABLED_REREAD=1 QUEUE_HOST_TEXTURES=0 HEAP_SYNC_FIRST=1 SYNC_IN_PLACE=1
+SPANS_QUICK=1 SYNC_FINE=1 HEAP_SYNC_AT_SUBMIT=1 SLOT_EVICT=1 SAMPLED_MARKS=1 SAMPLED_EVICT=0
+ALLOCATOR_TRIM=1 BUDGET_PACK=1`.
+
+That is ScarlettPort's whole preset, value for value. There was never a configuration gap to
+close, and the three experiment groups written into the launcher were therefore no-ops (they
+are commented out again). What remains different between the two projects is not switches:
+their rebase is newer than our last merge, their docs measure **core-seconds a frame**
+(0.53, of which 0.16 is the title's own code — a metric worth adopting because it does not
+move with the scene), their launcher has an F2 "what limits fps" panel, and they carry a few
+patches we do not (a fair texture queue that the rebase dropped, BVH input skip, a D3D12
+out-of-memory retry).
+
+Consequence for the measurements: `WC_NO_BACK=1` with a 1 MiB cutoff **was on in every run
+above**, which is why `copying back` sits at ~1.2–1.5 MB and 18–19 ms — that residue is the
+small copies the cutoff deliberately keeps faithful, not something a switch can remove.
+
+## The debug-layer switch, and why the crash run measured nothing (2026-12-01 13:50)
+
+`VICTORY_D3D12_DEBUG` only enables the layer in a **diagnostics** build
+(`host.rs:1359`, `cfg!(feature = "diagnostics") && switch`) and the info queue that prints the
+messages is made beside it (`host.rs:1512`), read on failure by `fail()` (`host.rs:1243-1248`).
+Two reasons the 13:14 run produced nothing:
+
+1. it ran the **release** binary, where the switch is compiled out;
+2. the switch was not in `play.rs`'s `KEPT`, so the stale-switch sweep removed it before the
+   title started — the same trap the timeline switches hit on 2026-11-30.
+
+Both fixed: `VICTORY_D3D12_DEBUG` is in `KEPT`, and `target/diag/ZX.exe` is deployed as
+`ZX.exe` with the release build kept as `ZX-release.exe`. `VICTORY_D3D12_GBV=1` (GPU-based
+validation, `host.rs:1367-1376`) is the follow-up if the layer names nothing.

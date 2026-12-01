@@ -209,6 +209,10 @@ const KEPT: &[&str] = &[
     // A landing's read-back (the fetch and merge of what shaders wrote) is
     // done by the landing after, so the landing thread does not wait on it.
     "VICTORY_READBACK_LATE",
+    // (ZX) The debug layer's messages, which name the command a list failed
+    // to close on. Diagnostics builds only (ambient.rs:1557,
+    // descriptor/host.rs:9919 check `feature = "diagnostics"`).
+    "VICTORY_D3D12_DEBUG",
     "VICTORY_RELAY",
     "VICTORY_LATE_WAIT",
 ];
