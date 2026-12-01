@@ -1785,6 +1785,10 @@ fn parse_port_mode(raw: Option<&str>) -> Option<bool> {
 }
 
 fn port_on() -> bool {
+    // Unset: off. Following the GPU side's default (on, but not on Ampere)
+    // put the title's memory in place and the card read it over the bus:
+    // 2.6-3.3 fps, 300 ms a frame on the GPU (upstream tb-next2, 2026-11-30),
+    // against 18.5-18.9 with it off.
     static ON: LazyLock<bool> = LazyLock::new(|| {
         parse_port_mode(std::env::var("VICTORY_PORT_CONSTANTS").ok().as_deref()).unwrap_or(false)
     });
