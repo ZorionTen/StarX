@@ -487,3 +487,28 @@ If that is not it, the next candidates in the same file pair, in order:
 `844200e9` (dword scalar/buffer accesses dropping two low address bits - a wrong
 address is a wrong vertex), `171c1023` (packed Z offsets in 3D shader samples),
 `033c372c` (packed word to all four channels stored as an integer).
+
+### Hair spikes: `VICTORY_MESH_STRIDE_X` tested and ruled out
+
+`VICTORY_MESH_STRIDE_X=1` (the pre-merge stride rule) did **not** change the spikes, so
+`44219270` is not the cause — either the title's mesh programs run 1D groups (where the
+rule is identical) or the fault is elsewhere. That leaves the merge's draw path
+(+1397 lines in `draw.rs`) and the rest of the shader translation.
+
+Three candidate binaries are built and deployed, each reverting exactly one upstream
+commit, each with its own cache folder (switching between them would otherwise
+retranslate everything every time). Test in this order:
+
+| launcher | reverts | why it is a candidate |
+|---|---|---|
+| `0 - PLAY GTA6 (ZX) HAIR CAND A.cmd` | `63e48587` lower `ds_permute_b32` and `ds_nop` | strand hair gathers across lanes; a wrong permute is a wrong vertex |
+| `0 - PLAY GTA6 (ZX) HAIR CAND B.cmd` | `844200e9` dword scalar/buffer accesses drop two low address bits | a wrong address is a wrong vertex |
+| `0 - PLAY GTA6 (ZX) HAIR CAND C.cmd` | `171c1023` packed Z offsets in 3D shader samples | positions read from 3D textures |
+
+Each start pays its own one-off warm-up. **Clean hair on any of them = that commit is
+the bug.** If all three are still spiky, the next step is the draw path, not the
+translator: compare `draw.rs`'s mesh/vertex submission against
+`git show zx/backup-pre-rebase:crates/victory-gpu/src/draw.rs` (the pre-merge binary
+renders hair clean, so the fault is inside this merge).
+
+Branches kept: `zx/r-63e4`, `zx/r-8442`, `zx/r-171c` (one commit each on top of `main`).
