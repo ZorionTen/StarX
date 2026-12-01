@@ -701,6 +701,8 @@ pub fn run(
     // when CONTROLS is KEYBOARD or MOUSE AND KEYBOARD is on, the title's own
     // Xbox pictures otherwise. (Keys used to be drawn unless
     // VICTORY_PROMPTS said otherwise, so players on a pad saw keys.)
+    // A replacement atlas for the icon movie (`VICTORY_REPLACE_STREAMS`)
+    // carries both devices on one tile already, and is left as it is.
     if execute && keyboard_selected() {
         show_keys_in_prompts(&image, build);
     } else if execute {
@@ -875,9 +877,32 @@ fn show_keys_in_prompts(
         println!("prompts        gamepad pictures: keyboard prompts require a known build");
         return;
     };
+    // The launcher can serve its own icon movie in place of the title's
+    // (`VICTORY_REPLACE_STREAMS`): an atlas that carries a pad badge and the
+    // bound key on one tile, both devices in one picture. Redrawing it with
+    // the stand-in pad's keys would put a second set over it (the log's
+    // "key caps drawn into the icon movie"). Any file served for that stream
+    // counts, not only the launcher's.
+    let (archive, offset) = build.prompt_icons_stream;
+    if victory_hle::modules::dstorage::replaces(archive, offset) {
+        println!("prompts        both devices: the replacement atlas carries them");
+        return;
+    }
     if !victory_hle::modules::gameinput::uses_stock_key_prompts() {
         println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
         return;
+    }
+    // A replacement for the icon movie's archive at any other offset is not the icon
+    // movie: either this build's `prompt_icons_stream` is wrong or the entry is, and
+    // the key caps are drawn over whatever the user served (or over nothing).
+    let elsewhere = victory_hle::modules::dstorage::replaced_offsets(archive);
+    if !elsewhere.is_empty() {
+        let offsets = elsewhere.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+        eprintln!(
+            "prompts        warning: VICTORY_REPLACE_STREAMS replaces offset(s) {offsets} of \
+             {archive}, not the icon movie's {offset}: the replacement atlas will not be used \
+             for prompts; the key caps are drawn instead"
+        );
     }
     // SAFETY: the original executable's hash matched this build. The mapped
     // image is bound and no title thread is running yet.

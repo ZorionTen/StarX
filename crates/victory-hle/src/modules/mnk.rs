@@ -244,15 +244,77 @@ fn parse(file: &str) -> Result<Bindings, String> {
 
 fn load() -> Option<Bindings> {
     let file = std::env::var_os("VICTORY_MNK_BINDINGS")?;
-    match std::fs::read_to_string(file)
+    let path = std::path::PathBuf::from(file);
+    match std::fs::read_to_string(&path)
         .map_err(|e| e.to_string())
         .and_then(|s| parse(&s))
     {
-        Ok(b) => Some(b),
+        Ok(b) => {
+            // Which table runs, for a log: the file, and what it binds where the
+            // panel and the prompt atlas show it.
+            println!("bindings       {} from {}", describe(&b), path.display());
+            Some(b)
+        }
         Err(e) => {
             eprintln!("Mouse and keyboard disabled: {e}");
             None
         }
+    }
+}
+
+/// The buttons the log names, and the panel shows first.
+const LOGGED_BUTTONS: [&str; 6] = ["A", "B", "X", "Y", "LB", "RB"];
+
+/// The keys bound to the buttons [`LOGGED_BUTTONS`] names, as `A=Shift+Enter B=R+Backspace`:
+/// `-` for a button the file does not bind.
+fn describe(b: &Bindings) -> String {
+    LOGGED_BUTTONS
+        .iter()
+        .filter_map(|&button| {
+            let bit = BUTTONS.iter().find(|(name, _)| name.eq_ignore_ascii_case(button))?.1;
+            let keys: Vec<String> = b
+                .buttons
+                .iter()
+                .filter(|&&(_, on)| on == bit)
+                .map(|&(key, _)| key_name(key))
+                .collect();
+            let keys = if keys.is_empty() { "-".to_owned() } else { keys.join("+") };
+            Some(format!("{button}={keys}"))
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What a key is called in the log, spelled as [`key`] reads it in `bindings.ini`.
+fn key_name(key: u8) -> String {
+    let named = match key {
+        1 => "Mouse1",
+        2 => "Mouse2",
+        4 => "Mouse3",
+        5 => "Mouse4",
+        6 => "Mouse5",
+        WHEEL_UP => "WheelUp",
+        WHEEL_DOWN => "WheelDown",
+        8 => "Backspace",
+        9 => "Tab",
+        13 => "Enter",
+        16 => "Shift",
+        17 => "Ctrl",
+        18 => "Alt",
+        27 => "Esc",
+        32 => "Space",
+        37 => "Left",
+        38 => "Up",
+        39 => "Right",
+        40 => "Down",
+        _ => "",
+    };
+    if !named.is_empty() {
+        named.to_owned()
+    } else if key.is_ascii_graphic() {
+        char::from(key).to_string()
+    } else {
+        format!("0x{key:02X}")
     }
 }
 
@@ -544,6 +606,28 @@ mod tests {
         assert_eq!(b.axes[0], [2]);
         assert!(b.buttons.contains(&(b'F', Y)));
         assert!(parse("RT=NotAKey").is_err());
+    }
+
+    /// The line a log shows: the buttons the panel names first, their keys in the
+    /// file's order, and a button the file does not bind as a dash.
+    #[test]
+    fn the_logged_bindings_are_the_files_buttons() {
+        let b = parse("Sensitivity = 0.1\nA = Shift, Enter\nB = R, Backspace\nX = Space\nY = F\nLB = Tab\nRB = Q").unwrap();
+        assert_eq!(describe(&b), "A=Shift+Enter B=R+Backspace X=Space Y=F LB=Tab RB=Q");
+        let b = parse("A = Mouse1\nRS = 0xA5").unwrap();
+        assert_eq!(describe(&b), "A=Mouse1 B=- X=- Y=- LB=- RB=-");
+        // The shipped profile, as the launcher serves it.
+        let shipped = parse(include_str!("../../../../bindings.ini")).unwrap();
+        assert_eq!(describe(&shipped), "A=Shift+Enter B=R+Backspace X=Space Y=F LB=Tab RB=Q");
+    }
+
+    /// A name the log writes is one `bindings.ini` reads back.
+    #[test]
+    fn a_logged_key_name_parses_back_to_the_same_key() {
+        for vk in [1u8, 2, 4, 5, 6, 8, 9, 13, 16, 17, 18, 27, 32, 37, 38, 39, 40, WHEEL_UP, WHEEL_DOWN, b'W', b'F', b'5'] {
+            assert_eq!(key(&key_name(vk)), Some(vk), "{vk}");
+        }
+        assert_eq!(key_name(0xA0), "0xA0", "a code with no name");
     }
 
     /// A file that did not read at the start is read again once KEY BINDINGS wrote it, not

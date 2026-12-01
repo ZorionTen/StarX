@@ -2437,10 +2437,16 @@ fn load_replacements() -> Vec<Replacement> {
     table
 }
 
+/// The archive name a path names, as the replacement table stores it: its file name,
+/// lower-cased (`data.rpf`, also for `G:\GTA\Data.RPF`).
+fn archive_name(path: &str) -> Option<String> {
+    Some(std::path::Path::new(path).file_name()?.to_string_lossy().to_ascii_lowercase())
+}
+
 /// The replacement for the stream at `offset` of the archive `path` names,
 /// if the user named one. Matched by the archive's file name.
 fn replacement(path: &str, offset: u64) -> Option<&'static [u8]> {
-    let name = std::path::Path::new(path).file_name()?.to_string_lossy().to_ascii_lowercase();
+    let name = archive_name(path)?;
     let r = REPLACEMENTS
         .iter()
         .find(|r| r.offset == offset && r.archive == name)?;
@@ -2448,6 +2454,39 @@ fn replacement(path: &str, offset: u64) -> Option<&'static [u8]> {
         tracing::info!(archive = r.archive, offset, size = r.bytes.len(), "dstorage: replacement stream served");
     }
     Some(&r.bytes)
+}
+
+/// Whether the user names a replacement for the stream at `offset` of the
+/// archive called `archive`, reduced to its file name as [`replacement`] does
+/// it, so a path and a bare name both match. Only where the file goes is looked
+/// at, never what it is called or what it holds: the prompt atlas is put into
+/// the title this way, and any file served for that stream carries the icons in
+/// place of the title's.
+pub fn replaces(archive: &str, offset: u64) -> bool {
+    replaces_in(&REPLACEMENTS, archive, offset)
+}
+
+/// [`replaces`] over a table, for the tests.
+fn replaces_in(table: &[Replacement], archive: &str, offset: u64) -> bool {
+    let Some(name) = archive_name(archive) else {
+        return false;
+    };
+    table.iter().any(|r| r.offset == offset && r.archive == name)
+}
+
+/// The offsets the user replaces streams of the archive `archive` (a file name or a
+/// path) at. For the startup check that says a replacement for the prompt icons'
+/// archive misses the stream they come from.
+pub fn replaced_offsets(archive: &str) -> Vec<u64> {
+    replaced_offsets_in(&REPLACEMENTS, archive)
+}
+
+/// [`replaced_offsets`] over a table, for the tests.
+fn replaced_offsets_in(table: &[Replacement], archive: &str) -> Vec<u64> {
+    let Some(name) = archive_name(archive) else {
+        return Vec::new();
+    };
+    table.iter().filter(|r| r.archive == name).map(|r| r.offset).collect()
 }
 
 /// Reads, inflates and/or unpacks, and writes one request.
@@ -4828,6 +4867,63 @@ mod tests {
         })
         .join()
         .expect("the worker");
+    }
+
+    /// A prompt atlas is recognised by where it is served, never by its name:
+    /// any file for the icon movie's stream counts, the same stream of another
+    /// archive or another offset does not.
+    #[test]
+    fn a_replacement_is_found_by_archive_and_offset_whatever_the_file() {
+        let table = [
+            Replacement {
+                archive: "data.rpf".to_owned(),
+                offset: 293_433_344,
+                bytes: b"an atlas".to_vec(),
+                served: AtomicBool::new(false),
+            },
+            Replacement {
+                archive: "data.rpf".to_owned(),
+                offset: 4_096,
+                bytes: b"a texture".to_vec(),
+                served: AtomicBool::new(false),
+            },
+            Replacement {
+                archive: "levels.rpf".to_owned(),
+                offset: 293_433_344,
+                bytes: b"another atlas".to_vec(),
+                served: AtomicBool::new(false),
+            },
+        ];
+        assert!(replaces_in(&table, "data.rpf", 293_433_344));
+        // The parse lower-cases the archive, and the file name matches that way too.
+        assert!(replaces_in(&table, "DATA.RPF", 293_433_344));
+        assert!(!replaces_in(&table, "data.rpf", 293_433_345), "its neighbour");
+        assert!(!replaces_in(&table, "levels.rpf", 4_096), "another archive");
+        assert!(!replaces_in(&[], "data.rpf", 293_433_344), "nothing configured");
+    }
+
+    /// The archive is reduced to its file name before it is compared, as the serve path
+    /// does it: a full path matches a configured bare name, in any case, and the offset
+    /// still has to be the same one.
+    #[test]
+    fn a_configured_archive_matches_by_file_name_whatever_the_path() {
+        let table = [Replacement {
+            archive: "data.rpf".to_owned(),
+            offset: 293_433_344,
+            bytes: b"an atlas".to_vec(),
+            served: AtomicBool::new(false),
+        }];
+        for path in ["data.rpf", "Data.RPF", r"G:\GTA6\data.rpf", r"G:\GTA6\DATA.RPF"] {
+            assert!(replaces_in(&table, path, 293_433_344), "{path}");
+        }
+        for path in ["data.rpf", r"G:\GTA6\data.rpf"] {
+            assert!(!replaces_in(&table, path, 293_433_345), "{path} at another offset");
+        }
+        assert!(!replaces_in(&table, r"G:\GTA6\levels.rpf", 293_433_344), "another archive");
+        // The startup check is offered every offset of the archive, by any path form.
+        assert_eq!(replaced_offsets_in(&table, "data.rpf"), [293_433_344]);
+        assert_eq!(replaced_offsets_in(&table, r"G:\GTA6\Data.RPF"), [293_433_344]);
+        assert!(replaced_offsets_in(&table, "levels.rpf").is_empty());
     }
 }
 

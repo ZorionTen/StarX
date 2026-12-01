@@ -892,6 +892,11 @@ impl Hub {
 
     /// A hub over the host's input, polled from now on.
     fn start(source: Box<dyn Source>) -> &'static Hub {
+        // Which table the title acts on, once: with `bindings.ini` the keys are the stand-in
+        // pad's, and the title is given no key device of its own (see [`keys_to_title`]).
+        if !pads_only() && bindings_carry_keys() {
+            println!("input          bindings.ini: the pad carries the keys, the title is given none");
+        }
         let hub = Hub::new(source, one_pad());
         hub.poll();
         std::thread::spawn(move || {
@@ -964,10 +969,41 @@ impl Hub {
     }
 }
 
+#[derive(Clone, Copy)]
 struct InputRouting {
     one_pad: bool,
     pads_only: bool,
     menu_open: bool,
+}
+
+/// Whether the title is given the raw key device this poll. With MOUSE AND KEYBOARD off
+/// it has none (`routing.pads_only`); with a `bindings.ini` behind it (`VICTORY_MNK_BINDINGS`)
+/// it has none either, because the keys are the stand-in pad's: given both, the title acted
+/// on its own stock key table as well as on the file, and `Y = F` pressed the left stick
+/// (F is the table's left stick click) instead of the Y button the panel and the atlas show
+/// ([`fallback_for_seat`] reads the file). Typing is not lost with it: the keys still reach
+/// the title as window messages (`lifecycle` hands `WM_CHAR` and the rest to its own
+/// procedure), and its text fields are the XGameUI dialog, a host window (`xgameui`); neither
+/// path is the key device, and no signal says when a text field is open, so none is invented.
+fn keys_to_title(routing: InputRouting, bound: bool) -> bool {
+    !routing.pads_only && !bound
+}
+
+/// Whether `bindings.ini` is behind MOUSE AND KEYBOARD (`VICTORY_MNK_BINDINGS` is set and
+/// it parses), so that the stand-in pad carries the keys.
+fn bindings_carry_keys() -> bool {
+    // The device tests feed keys and a mouse whatever the switches say (as [`pads_only`]).
+    !cfg!(test) && bindings_loaded()
+}
+
+#[cfg(windows)]
+fn bindings_loaded() -> bool {
+    mnk::enabled()
+}
+
+#[cfg(not(windows))]
+fn bindings_loaded() -> bool {
+    false
 }
 
 impl State {
@@ -982,6 +1018,8 @@ impl State {
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        // Whether the keys go to the title as a device of its own, or only on the stand-in pad.
+        let keys_to_title = keys_to_title(routing, bindings_carry_keys());
         // Captured mouse motion can drive the stand-in gamepad while GameInput exposes only
         // controller devices. A missing capture or an open menu resets the look.
         let look = self.look.pad(mouse.filter(|_| !routing.menu_open), &LOOK);
@@ -996,7 +1034,7 @@ impl State {
                 .fold(merged(merged(base_fallback, look), overlay.pad), merged);
             let pad = apply_trigger_overrides(pad, overlay.lt_override, overlay.rt_override);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
-            self.update(devices, KEYBOARD, (!routing.pads_only).then_some(Value::Keys(keys)), now, &mut events);
+            self.update(devices, KEYBOARD, keys_to_title.then_some(Value::Keys(keys)), now, &mut events);
             return events;
         }
         // Counted over the pads actually shown below: an all-zero pad is no
@@ -1042,7 +1080,7 @@ impl State {
             ))
         });
         self.update(devices, FALLBACK, fallback, now, &mut events);
-        self.update(devices, KEYBOARD, (!routing.pads_only).then_some(Value::Keys(keys)), now, &mut events);
+        self.update(devices, KEYBOARD, keys_to_title.then_some(Value::Keys(keys)), now, &mut events);
         events
     }
 
@@ -4784,6 +4822,20 @@ mod tests {
         assert!(stock_key_prompts_for(Controls::Keyboard, false, false, false));
         assert!(!stock_key_prompts_for(Controls::Keyboard, true, false, true));
         assert!(stock_key_prompts_for(Controls::Auto, true, false, false));
+    }
+
+    /// The title is given the key device only when nothing else carries the keys: with
+    /// `bindings.ini` the stand-in pad carries them, and the file's `Y = F` would otherwise
+    /// fire both the Y button and the stock table's left stick click. `pads_only` withholds
+    /// it whatever the file says.
+    #[test]
+    fn the_title_gets_the_keys_only_without_a_bindings_file() {
+        use super::keys_to_title;
+        let routing = |pads_only| InputRouting { one_pad: false, pads_only, menu_open: false };
+        assert!(keys_to_title(routing(false), false), "no bindings.ini: the keys as before");
+        assert!(!keys_to_title(routing(false), true), "bindings.ini: the pad carries them");
+        assert!(!keys_to_title(routing(true), false), "pads only: no keyboard device");
+        assert!(!keys_to_title(routing(true), true));
     }
 
     #[test]

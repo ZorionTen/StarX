@@ -24,6 +24,11 @@ pub struct KnownBuild {
     pub required_files: &'static [RequiredFile],
     /// Checked offsets for the keyboard prompt hook.
     pub key_prompts: prompts::HookOffsets,
+    /// The stream the title's prompt icons come from: the archive beside the
+    /// executable, and the byte offset in it. A file served there instead
+    /// (`VICTORY_REPLACE_STREAMS`) is a prompt atlas of the user's own, with
+    /// its own icons, and the hook must not draw over it.
+    pub prompt_icons_stream: (&'static str, u64),
 }
 
 /// A file of the package that the build needs, relative to its folder
@@ -110,6 +115,9 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
         movie_address_builder: prompts::PointerOffset(0x62f_3388),
         string_assign: prompts::CodeOffset(0xeb_ba60),
     },
+    // The icon movie (Series 1.0.2.1): 28 KB of the prompt icons, at this
+    // offset of `data.rpf`. The launcher's replacement atlas is put here.
+    prompt_icons_stream: ("data.rpf", 293_433_344),
 }];
 
 /// What is wrong with a package's required files: those not there, and
@@ -161,6 +169,8 @@ mod tests {
                 assert!(!patch.write.is_empty(), "{}", patch.name);
                 assert_eq!(patch.expect.len(), patch.write.len(), "{}", patch.name);
             }
+            let (archive, offset) = build.prompt_icons_stream;
+            assert!(archive.ends_with(".rpf") && offset > 0, "{}", build.label);
         }
         assert!(identify("00").is_none());
     }
