@@ -41,7 +41,7 @@ b=$(stat -c%s "$GAME/ZX-release.exe" 2>/dev/null || echo 0)
 [ "$b" -gt 0 ] && { [ "$a" -gt "$b" ] && echo "    deployed binary is the diagnostics build (bigger than ZX-release.exe)" \
     || echo "    deployed binary is the release build (VICTORY_D3D12_DEBUG cannot act in it)"; }
 
-echo "== active switches in the launcher (the extras; play mode adds 48) =="
+echo "== active switches in the launcher (the extras; play mode adds 57) =="
 grep -E "^set VICTORY_" "$LAUNCHER" 2>/dev/null | grep -v "SKIP_PIPELINES\|REPLACE_STREAMS" | sed 's/^/  /'
 echo "  diagnostics-only switches the launcher sets:"
 grep -E "^set VICTORY_(D3D12_DEBUG|D3D12_GBV|TIMELINE|CALL_STATS|MEMORY_TRACE|WALLS_TRACE)" "$LAUNCHER" 2>/dev/null | sed 's/^/    /'
