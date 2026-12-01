@@ -293,3 +293,75 @@ Known limits, on purpose:
 Watch in the log: `read-backs done by the landing after ... per frame`, the landed
 age, and whether `copying back` in the fps line falls below the 18–19 ms it has sat
 at in every run so far.
+
+---
+
+# 2026-12-01 (afternoon) — what ScarlettPort runs, against what we run
+
+ScarlettPort (`ZigZagBoi1/ScarlettPort`, 1.9k stars) is the same upstream rebased onto
+v2026.11.29.05, with a launcher and its own default switches. Their measured result:
+**16–17 fps standing, 11–13 walking** on an RTX 3060 12 GB + Ryzen 5 5600X, Series S,
+processor-bound; 29–32 on screen with FSR 3 frame generation. Ours in the dense scene:
+**12.8 fps median, 9.4 p10**. Their own README calls 30 fps the remaining goal, so nobody
+has crossed it; their copies are **84 MB a frame** against our **59 MB**, i.e. we are ahead
+on the copies and behind on what the frame *waits* for.
+
+**Their 41-switch preset sets 41 switches we set none of.** Our launcher's whole tuning
+list is 15 lines. That is the finding: not their code, their configuration.
+
+## The one group that aims at our measured bottleneck
+
+`copying back` costs us 18–19 ms every frame for 1.2–1.5 MB.
+
+| Switch | Theirs | Ours | What it does |
+|---|---|---|---|
+| `VICTORY_WC_NO_BACK` | 1 | off | leave the shader writes of **big** write-combine copies on the card — no read-back for them at all |
+| `VICTORY_WC_NO_BACK_MIN_KB` | 1024 | 0 | the cutoff that makes it safe: copies under 1 MiB still come back |
+
+This is the upstream's own answer to the same bill, and the cutoff exists for a measured
+reason (comment at `shadow.rs:3827`): with **every** copy left on the card, "the 4070 SUPER's
+cutscenes went near black — small results the title reads back, such as exposure, came back
+stale". 1 MiB keeps the small ones. This is the console-faithful deferral in switch form,
+written by someone else, already merged — test it before writing any more code.
+
+Alongside, from the same group: `VICTORY_CARD_STEPS=2` (compare and merge stages on the
+card, with exact declaring-flight waits), `VICTORY_CARD_REHASH_RUNS=1` (rehash touched
+pieces in runs, not a pass per range), `VICTORY_JOIN_COPIES=1` (join consecutive
+non-overlapping title copies), `VICTORY_CARD_BUFFERS_MIN_KB=64` (their value; our floor is
+512 KiB, so eight times smaller copies go card-side).
+
+## The texture group (our 16.9 GB a session, 370k unmapped passes)
+
+`TEXTURE_STAGE_MS=24` (ours 250 — one staging pass may occupy 250–750 ms of a frame),
+`UPLOAD_AHEAD=1`, `PRELUDE_UPLOADS=1`, `TABLED_REREAD=1`, `SHOW_AFTER=1`, `SHOW_NEW_LATER=1`,
+`SLOT_EVICT=1`, `SAMPLED_MARKS=1`, `TEXSPK_PASS_MS=8`, `RIPE_BLOCKS=0`, `POOL_SMALL=0`,
+`QUEUE_HOST_TEXTURES=0`. Their README is explicit that `SAMPLED_EVICT` stays **0** because
+foliage flickered with it, so that one is not a candidate.
+
+## The frame-thread group
+
+`THIN=1` with `JOIN_PARTS=8` (list calls translated by our own threads: our diag run
+measured **2,730 calls in 30.6 ms a frame** when it was on, and our launcher does not set it),
+`MAP_THREADS=1` + `SOFT_VIEWS=copies` (views kept in books, fewer map/unmap), `PASSES_HOT=1`,
+`HELPER_PRIORITY=1`, the five heap-sync switches (`HEAP_SYNC_FIRST`, `SYNC_IN_PLACE`,
+`SPANS_QUICK`, `SYNC_FINE`, `HEAP_SYNC_AT_SUBMIT`), `BUDGET_PACK=1`, `ALLOCATOR_TRIM=1`,
+`INDIRECT_WINDOW=1` + `INDIRECT_BATCH=2`, `WC_NO_BACK` above.
+
+## What we should not take
+
+- `SAMPLED_EVICT=1`: their own note is flicker on foliage.
+- `RELAY_COPY=1`: we A/B'd it, 18.5 against 18.0 ms; their performance audit also flags it
+  as only trustworthy with `FETCH_CHECK=1` (the torn-piece checker, `host/torn.rs` in our
+  tree, off by default).
+- `LEVELS_ON_DEMAND`: our tree already turns it off at 12 GB, same as their explicit 0.
+- Their `landed lists reset aside` (PR #587, +20 lines, 15–22% shorter frames) is **already
+  in ours**: `host.rs:8611-8614`, "Published: the helper thread does it, poked by every
+  landing". That is one of the reasons we are ahead on copies.
+
+## Order of experiments, when there is a machine free
+
+1. `WC_NO_BACK=1` + `WC_NO_BACK_MIN_KB=1024` alone. Watch `copying back` (18–19 ms) and the
+   picture: stale exposure or a black cutscene means the cutoff is too low, 2048 next.
+2. Same run plus `CARD_STEPS=2` + `CARD_REHASH_RUNS=1` + `JOIN_COPIES=1`.
+3. The texture group, with the queue line and MB/frame watched, one at a time.
+4. `THIN=1` + `JOIN_PARTS=8` (+ `MAP_THREADS=1`, `SOFT_VIEWS=copies`).
