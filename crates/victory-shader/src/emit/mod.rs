@@ -2003,12 +2003,22 @@ fn emit_program_plain(
 // the HLSL group fills its waves (the title's do).
 fn mesh_stride(c: &Container, ms: &crate::native::MeshIo, wave64: bool) -> u32 {
     let lanes = ms.threads.next_multiple_of(if wave64 { 64 } else { 32 });
+    // `VICTORY_MESH_STRIDE_X=1`: the pre-merge rule, the first thread
+    // dimension only, without the Y and Z factors upstream added
+    // (44219270). Strand hair came out as long spikes after that merge, and
+    // hair is the title's 2D-group mesh work: with the product in the
+    // stride, `SV_GroupID.x` is divided by more than the console did, so a
+    // group's vertices land past its own count.
+    let x_only = std::env::var_os("VICTORY_MESH_STRIDE_X").is_some_and(|v| v == "1");
     let threads = c
         .part(FourCC::PSV0)
         .map(|p| p.data)
         .filter(|d| crate::dxbc::u32_at(d, 0).is_ok_and(|n| n >= 48))
         .and_then(|d| {
             let x = crate::dxbc::u32_at(d, 4 + 36).ok()?;
+            if x_only {
+                return Some(x).filter(|&n| n > 0);
+            }
             let y = crate::dxbc::u32_at(d, 4 + 40).ok()?;
             let z = crate::dxbc::u32_at(d, 4 + 44).ok()?;
             x.checked_mul(y)?.checked_mul(z).filter(|&n| n > 0)
