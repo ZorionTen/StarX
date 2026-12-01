@@ -419,15 +419,30 @@ pub(crate) fn builder_runs() -> bool {
     if b.whole {
         return true;
     }
-    let missing: Vec<String> = b.pipelines.iter().filter(|p| !make::now(p)).map(|p| make::hashes(p)).collect();
+    let missing: Vec<&Arc<make::Pending>> = b.pipelines.iter().filter(|p| !make::now(p)).collect();
     if !missing.is_empty() {
-        b.off = b.pipelines.len();
-        tracing::warn!(
-            missing = missing.len(),
-            of = b.pipelines.len(),
-            which = ?missing,
-            "the ray-tracing structure builder stays off: not all of its programs have a host pipeline, and its stages run all or none"
-        );
+        // A stage still being made is not a refusal: the builder is off for
+        // this dispatch (all or none), and the next one asks again. Latching
+        // is kept for a pipeline nothing will make ([`make::unmakeable`]);
+        // latching on timing alone turned the builder off for the rest of the
+        // run on a cold first frame, as `now` may answer before a worker's
+        // compile has returned.
+        let never: Vec<String> = missing.iter().filter(|p| make::unmakeable(p)).map(|p| make::hashes(p)).collect();
+        if !never.is_empty() {
+            b.off = b.pipelines.len();
+            tracing::warn!(
+                missing = never.len(),
+                of = b.pipelines.len(),
+                which = ?never,
+                "the ray-tracing structure builder stays off: not all of its programs have a host pipeline, and its stages run all or none"
+            );
+        } else {
+            tracing::debug!(
+                missing = missing.len(),
+                of = b.pipelines.len(),
+                "the ray-tracing structure builder waits: its programs are still being made"
+            );
+        }
         return false;
     }
     b.off = 0;

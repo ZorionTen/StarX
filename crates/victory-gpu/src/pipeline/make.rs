@@ -20,6 +20,18 @@
 //! pipelines they were dropped; that run had no lamps and no diffuse light to
 //! its end (run textures-d2, the first after a new translation; Belobug
 //! 18e57db8 found the same).
+//!
+//! None of those budgets bounds a compile that never returns. In the freeze of
+//! 2026-12-01 seven `CreatePipelineState` calls entered the driver and never
+//! came back, 15 more crashed its compiler, and with every worker inside one
+//! the queue was served by nobody: the window stayed "not responding". A build
+//! past [`give_up_limit`] (`VICTORY_PIPELINE_GIVE_UP_MS`, 10 s) is now given
+//! up on: left out as one whose compiler crashed is, noted in
+//! `pipelines/gave-up.txt` so that the next run does not pay for it again, and
+//! its thread is left inside the driver (it cannot be killed). [`now`] also
+//! never compiles on the title's thread while a worker could: it queues,
+//! waits within the frame's budget, and builds itself only when every worker
+//! is busy.
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -57,8 +69,15 @@ pub(crate) struct Pending {
     character: bool,
     /// Confirmed first-scene / bake producer prepared early even on a cold cache.
     scene_input: bool,
-    /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH).
-    left_out: Option<&'static str>,
+    /// Why this pipeline is intentionally skipped (e.g. RT resolve without BVH),
+    /// or why it was given up on ([`give_up_limit`]): set at creation, or for
+    /// a build that never returned ([`give_up`], where it is reversible).
+    left_out: OnceLock<&'static str>,
+    /// The watchdog gave up on this pipeline's build ([`give_up`]). Separate
+    /// from `left_out` because it is cleared again if the build comes back:
+    /// a `OnceLock` set before a finishing build's `made` would be a false
+    /// negative for the whole run.
+    given_up: AtomicBool,
     /// A compute program known to take seconds to make ([`long_compute`]).
     long: bool,
     /// The last title frame a draw asked for it and found it not made
@@ -293,6 +312,15 @@ fn left_out(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy) -> Option<&'static s
     None
 }
 
+/// Why a title pipeline is skipped before any build: on purpose ([`left_out`]),
+/// or given up on by this or an earlier run ([`give_up_limit`],
+/// [`super::library::gave_up`]). Loaded once, at the first pipeline the title
+/// creates, from `pipelines/gave-up.txt`: the run that hung on it left it
+/// there, and paying the same hang again is what this prevents.
+fn left_out_now(shaders: &[Arc<Shader>], dead_rt: DeadRtPolicy, key: &str) -> Option<&'static str> {
+    left_out(shaders, dead_rt).or_else(|| super::library::gave_up(key).then_some(GAVE_UP_REASON))
+}
+
 /// Confirmed first-scene producers. Prepare these at creation even on a cold
 /// launch so cutscene lighting, tiling, and bakes never miss their first frame.
 ///
@@ -342,6 +370,7 @@ impl Pending {
             key.update(s.hash.as_bytes());
         }
         key.update(graphics.as_ref().map(|g| g.describe()).unwrap_or_default().as_bytes());
+        let key = key.finalize().to_hex()[..32].to_owned();
         let scene_input = scene_input(&shaders);
         let screen = (graphics.as_ref().is_some_and(|g| g.screen_pass())
             && shaders.iter().all(|s| s.stage != "mesh"))
@@ -353,13 +382,17 @@ impl Pending {
                 tracing::info!(n, "skinned pipelines, waited for as passes over the screen (VICTORY_CHARACTER_WAIT)");
             }
         }
-        let left_out = left_out(&shaders, dead_rt);
+        let left_out = OnceLock::new();
+        if let Some(why) = left_out_now(&shaders, dead_rt, &key) {
+            let _ = left_out.set(why);
+        }
         let long = long_compute(&shaders);
         Pending {
             screen,
             character,
             scene_input,
             left_out,
+            given_up: AtomicBool::new(false),
             long,
             shaders,
             graphics,
@@ -372,7 +405,7 @@ impl Pending {
             dropped_draws: AtomicU64::new(0),
             ran_out: AtomicBool::new(false),
             made: OnceLock::new(),
-            key: key.finalize().to_hex()[..32].to_owned(),
+            key,
             used: AtomicBool::new(false),
             maker: AtomicU64::new(0),
             waiters: AtomicU32::new(0),
@@ -386,13 +419,33 @@ impl Pending {
         &self.key
     }
 
+    /// Why it is skipped, if it is ([`left_out`]): on purpose, or given up on
+    /// by the watchdog ([`give_up`], until a build that comes back clears it).
+    fn left_out_why(&self) -> Option<&'static str> {
+        // A pipeline with a host pipeline is never left out, whatever the
+        // flags say: `made` is published before `given_up` is cleared
+        // ([`Pending::make_with`]), and a reader between the two would
+        // otherwise report a finished pipeline as left out, for good.
+        if self.made.get().is_some_and(Option::is_some) {
+            return None;
+        }
+        self.left_out
+            .get()
+            .copied()
+            .or_else(|| self.given_up.load(Ordering::Relaxed).then_some(GAVE_UP_REASON))
+    }
+
     /// Whether it goes to the screen list and waits up to the screen's
     /// budget.
     fn waits_as_screen(&self) -> bool {
         (self.screen || self.character || (self.graphics.is_some() && wait_all())) && screens_first()
     }
 
-    fn make(&self) {
+    fn make(self: &Arc<Self>) {
+        if self.left_out_why().is_some() {
+            return;
+        }
+        let _watched = give_up_limit().map(|limit| Watched::new(self, limit));
         self.make_with(|driver_oom| {
             let began = Instant::now();
             let made = HostPipeline::build(&self.shaders, self.graphics.as_deref(), Some(driver_oom));
@@ -402,8 +455,9 @@ impl Pending {
     }
 
     fn make_with(&self, build: impl FnOnce(&mut bool) -> Option<HostPipeline>) {
+        if self.left_out_why().is_none()
+            && let Some(_one) = self.build_turn()
         {
-            let _one = self.building.lock().unwrap_or_else(|e| e.into_inner());
             if self.made.get().is_none() && self.retry_blocked() {
                 // A queued worker or synchronous caller may arrive after another
                 // has deferred this same object. Release the queue entry as well.
@@ -430,12 +484,304 @@ impl Pending {
                 if !settle(&self.made, built, deferred) && self.made.get().is_none() {
                     self.defer(driver_oom);
                 }
+                // A build the watchdog gave up on while it was inside the driver
+                // may still return one: it is used after all ([`give_up`]).
+                if self.made.get().is_some_and(Option::is_some) && self.given_up.swap(false, Ordering::SeqCst) {
+                    tracing::info!(key = self.key, "a pipeline build given up on returned; it is used after all");
+                }
             }
         }
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         done.notify_all();
     }
+
+    /// The build lock: taken at once, or after waiting for the build another
+    /// thread is making — but never longer than [`give_up_limit`], as that
+    /// build may never return (its thread is inside the driver and cannot be
+    /// reclaimed). `None`: the build was done (or given up on) meanwhile, so
+    /// there is nothing to do. With the watchdog off it blocks as before.
+    fn build_turn(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let Some(limit) = give_up_limit() else {
+            return Some(self.building.lock().unwrap_or_else(|e| e.into_inner()));
+        };
+        let began = Instant::now();
+        let (lock, done) = &DONE;
+        // Held while `building` is tried: a build notifies [`DONE`] only after
+        // it has released the build lock, so no wake-up is lost here.
+        let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match self.building.try_lock() {
+                Ok(guard) => return Some(guard),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {}
+            }
+            if self.made.get().is_some() {
+                return None;
+            }
+            let rest = limit.saturating_sub(began.elapsed());
+            if rest.is_zero() {
+                return None;
+            }
+            held = done.wait_timeout(held, rest).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+/// Why a build was given up on ([`give_up_limit`]), as [`Pending::left_out`]
+/// holds it.
+const GAVE_UP_REASON: &str = "its build never returned (VICTORY_PIPELINE_GIVE_UP_MS), left out";
+
+/// How long a build may take before it is given up on
+/// (`VICTORY_PIPELINE_GIVE_UP_MS`, 10 s; `0`: never). A thread inside the
+/// driver's `CreatePipelineState` cannot be reclaimed: in the freeze of
+/// 2026-12-01 seven never returned, 15 more crashed the compiler, and every
+/// draw that waited on one of them waited out a queue no worker would serve.
+/// A build given up on is left out ([`Pending::left_out`]), so its draws and
+/// dispatches stop waiting and drop; it is noted in `gave-up.txt` so the next
+/// run does not pay for it again; and its thread is left inside the driver,
+/// holding nothing the rest of the engine needs: the build lock is per
+/// pipeline ([`Pending::build_turn`] takes nothing else) and nothing asks to
+/// build a pipeline left out.
+fn give_up_limit() -> Option<Duration> {
+    static LIMIT: OnceLock<Option<Duration>> = OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        let ms = std::env::var("VICTORY_PIPELINE_GIVE_UP_MS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .unwrap_or(10_000);
+        tracing::info!(ms, "a pipeline build that has not returned by then is given up on (0: never)");
+        (ms > 0).then(|| Duration::from_millis(ms))
+    })
+}
+
+thread_local! {
+    /// Whether this thread is one of [`workers`]': only a build on such a
+    /// thread is abandoned ([`give_up`]). The title's own inline build
+    /// ([`now`]) is not: its frame waits on the result, and marking it left
+    /// out would drop a pipeline that may yet be made.
+    static WORKER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A build in flight, for the watchdog ([`watch`]).
+struct Building {
+    /// Kept, not held weakly: a title pipeline lives for the run anyway, and
+    /// the watchdog must be able to name and abandon it whatever its owner
+    /// does.
+    p: Arc<Pending>,
+    began: Instant,
+    /// Made on a worker's thread ([`WORKER`]): abandoned past the limit.
+    worker: bool,
+}
+
+/// Builds in flight; the watchdog waits on it until the soonest limit.
+static BUILDINGS: (Mutex<Vec<Building>>, Condvar) = (Mutex::new(Vec::new()), Condvar::new());
+
+/// Worker threads lost to builds that never returned ([`give_up`]): each keeps
+/// its slot counted ([`ACTIVE`], [`GENERAL_BUSY`]) for the rest of the run,
+/// because the thread cannot be reclaimed.
+static ABANDONED_WORKERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Set once [`ABANDONED_WORKERS`] reaches the worker count: the pool is gone,
+/// and no build is made on the title's thread any more ([`now`]).
+static POOL_EXHAUSTED: AtomicBool = AtomicBool::new(false);
+
+/// Keys given up on in this run: one abandonment counts once per key, however
+/// many `Pending`s of it go into the driver and never return (the title makes
+/// one per `CreatePipelineState`), so that one stall asked for twice cannot
+/// reach [`super::library::GAVE_UP_ATTEMPTS`] by itself.
+static COUNTED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
+/// Counts a give-up for `key` at most once this run ([`COUNTED`]); returns how
+/// many times its build has been given up on in all, this run and the file's
+/// earlier ones.
+fn count_gave_up(key: &str) -> u32 {
+    let first = {
+        let mut counted = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        counted.get_or_insert_default().insert(key.to_owned())
+    };
+    if first {
+        super::library::note_gave_up(key)
+    } else {
+        super::library::attempts(key)
+    }
+}
+
+/// The watchdog thread: started with the first watched build, never stopped.
+static WATCHDOG: std::sync::Once = std::sync::Once::new();
+
+/// Whether a build that began at `began` is given up on at `at`; the pure
+/// decision, for the tests ([`due_builds`] decides it the same way).
+fn expired(limit: Option<Duration>, began: Instant, at: Instant) -> bool {
+    limit.is_some_and(|limit| at.saturating_duration_since(began) >= limit)
+}
+
+/// Watches a build; it leaves [`BUILDINGS`] however the build ends, a panic
+/// included, so a finished one is never given up on later.
+struct Watched {
+    p: Arc<Pending>,
+}
+
+impl Watched {
+    fn new(p: &Arc<Pending>, limit: Duration) -> Watched {
+        WATCHDOG.call_once(|| {
+            let spawned = std::thread::Builder::new()
+                .name("victory-pipeline-watchdog".into())
+                .spawn(move || watch(limit));
+            if let Err(e) = spawned {
+                tracing::warn!(error = %e, "no pipeline build watchdog");
+            }
+        });
+        let worker = WORKER.with(|w| w.get());
+        BUILDINGS
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(Building { p: p.clone(), began: Instant::now(), worker });
+        BUILDINGS.1.notify_all();
+        Watched { p: p.clone() }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        BUILDINGS
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|b| !Arc::ptr_eq(&b.p, &self.p));
+    }
+}
+
+/// The watchdog: gives up on the builds past [`give_up_limit`] as they pass
+/// it, and only then — waking for the soonest one, or for a new build.
+fn watch(limit: Duration) {
+    let (lock, woken) = &BUILDINGS;
+    loop {
+        let (due, next) = {
+            let mut list = lock.lock().unwrap_or_else(|e| e.into_inner());
+            due_builds(&mut list, limit)
+        };
+        for b in due {
+            give_up(&b);
+        }
+        let list = lock.lock().unwrap_or_else(|e| e.into_inner());
+        match next {
+            Some(next) => drop(woken.wait_timeout(list, next).unwrap_or_else(|e| e.into_inner())),
+            None => drop(woken.wait(list).unwrap_or_else(|e| e.into_inner())),
+        }
+    }
+}
+
+/// Takes from `list` the builds past `limit` (those already made leave it
+/// too), and returns them with the time left to the soonest of the others.
+fn due_builds(list: &mut Vec<Building>, limit: Duration) -> (Vec<Building>, Option<Duration>) {
+    let mut due = Vec::new();
+    let mut next: Option<Duration> = None;
+    let mut keep = Vec::with_capacity(list.len());
+    let at = Instant::now();
+    for b in std::mem::take(list) {
+        if b.p.made.get().is_some() {
+            continue;
+        }
+        if expired(Some(limit), b.began, at) {
+            due.push(b);
+        } else {
+            let rest = limit.saturating_sub(at.saturating_duration_since(b.began));
+            next = Some(next.map_or(rest, |soonest| soonest.min(rest)));
+            keep.push(b);
+        }
+    }
+    *list = keep;
+    (due, next)
+}
+
+/// Gives up on the build `b`: a worker's is left out, so its draws and
+/// dispatches drop and stop waiting, and is noted for later runs
+/// ([`super::library::note_gave_up`]); the title's own is only logged — its
+/// frame is waiting on the result, and a pipeline marked left out there could
+/// still be made. The thread itself is not killed: it cannot be, and it is
+/// left inside the driver.
+fn give_up(b: &Building) {
+    let p = &b.p;
+    if p.made.get().is_some() {
+        // It returned between the watchdog's look and this.
+        return;
+    }
+    if !b.worker {
+        let ms = b.began.elapsed().as_millis() as u64;
+        tracing::warn!(
+            key = p.key(),
+            shaders = %hashes(p),
+            graphics = ?p.graphics.as_ref().map(|g| g.describe()),
+            ms,
+            "a pipeline build on the title's own thread has not returned: its frame waits on it, and the thread inside the driver stays there (it cannot be killed)"
+        );
+        return;
+    }
+    // `made` and the give-up flag are two pieces of one fact: the build lock
+    // is what serializes `settle` (which fills `made`) with this decision, so
+    // a build that finished is never marked. Without the lock (the build is
+    // still inside the driver) the flag is set anyway — and it is reversible:
+    // a build that publishes `made` clears it in [`Pending::make_with`], and
+    // [`Pending::left_out_why`] reads `made` first, so a finish racing this can
+    // never leave a working pipeline left out.
+    {
+        let _building = match p.building.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if p.made.get().is_some() {
+            return;
+        }
+        // A compile the memory guard put off is retried by the next ask, not stuck.
+        if p.retry_at.load(Ordering::Relaxed) != 0 && p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED {
+            return;
+        }
+        if p.given_up.swap(true, Ordering::SeqCst) {
+            // Given up on by an earlier pass.
+            return;
+        }
+        if p.made.get().is_some_and(Option::is_some) {
+            // It published as this was decided: not abandoned at all.
+            p.given_up.store(false, Ordering::SeqCst);
+            return;
+        }
+    }
+    // The decision is made and recorded in `given_up`: the build lock is
+    // released before the file is written, so the next due build of the batch
+    // is not held up behind it.
+    let attempts = count_gave_up(p.key());
+    let ms = b.began.elapsed().as_millis() as u64;
+    // A slot of the pool that this build will never give back
+    // ([`ABANDONED_WORKERS`]).
+    let abandoned_workers = ABANDONED_WORKERS.fetch_add(1, Ordering::Relaxed) + 1;
+    let workers = GENERAL_WORKERS.load(Ordering::Relaxed)
+        + asked_workers()
+        + if screens_first() { SCREEN_WORKERS } else { 0 };
+    if workers > 0 && abandoned_workers >= workers && !POOL_EXHAUSTED.swap(true, Ordering::Relaxed) {
+        tracing::error!(
+            abandoned = abandoned_workers,
+            workers,
+            "every pipeline worker is inside a build that never returned: no worker can make one, and no more are built on the title's thread"
+        );
+    }
+    // Waiting draws wake and stop waiting for it.
+    {
+        let (lock, done) = &DONE;
+        drop(lock.lock().unwrap_or_else(|e| e.into_inner()));
+        done.notify_all();
+    }
+    tracing::warn!(
+        key = p.key(),
+        shaders = %hashes(p),
+        graphics = ?p.graphics.as_ref().map(|g| g.describe()),
+        ms,
+        attempts,
+        abandoned_workers,
+        "a pipeline build has not returned: it is left out, and the thread inside the driver stays there (it cannot be killed)"
+    );
 }
 
 /// How long a pipeline whose compile the memory guard put off waits before it
@@ -517,7 +863,7 @@ impl Pending {
 /// ray-tracing resolves a frame in gameplay, while no pipeline was queued.)
 #[cfg(feature = "diagnostics")]
 pub(crate) fn missing(p: &Pending) -> Option<String> {
-    if let Some(why) = p.left_out {
+    if let Some(why) = p.left_out_why() {
         return Some(format!("left out on purpose: {why}"));
     }
     match p.made.get() {
@@ -634,7 +980,7 @@ pub(crate) fn waiting() -> u64 {
 /// The host pipeline if it is made (or is made within the frame's budget);
 /// queues it on first use.
 pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
-    if p.left_out.is_some() {
+    if p.left_out_why().is_some() {
         LEFT_OUT.fetch_add(1, Ordering::Relaxed);
         return None;
     }
@@ -651,9 +997,19 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // until its pause is over.)
         if !p.retry_waits() {
             if p.graphics.is_none() && compute_waits() && compute_room(frame) {
-                // Made here, or waited for while a worker makes it.
+                // Made here, or waited for while a worker makes it — waiting
+                // for the worker, never on a build lock it may hold for ever
+                // ([`Pending::build_turn`]) — and at most one such inline
+                // build at a time, refused once the worker pool is gone: the
+                // dispatch is simply not recorded this frame, as a draw
+                // without its pipeline is dropped.
                 let began = Instant::now();
-                p.make();
+                if p.left_out_why().is_none()
+                    && !POOL_EXHAUSTED.load(Ordering::Relaxed)
+                    && let Some(_inline) = claim_inline()
+                {
+                    p.make();
+                }
                 compute_spent(frame, began.elapsed());
             } else {
                 let frame = crate::frame::current();
@@ -677,7 +1033,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
 /// returns `None` at once, for a draw that has another pipeline to fall back
 /// on meanwhile.
 pub(crate) fn made_or_start(p: &Arc<Pending>) -> Option<&HostPipeline> {
-    if p.left_out.is_some() {
+    if p.left_out_why().is_some() {
         return None;
     }
     if !p.used.load(Ordering::Relaxed) && !p.used.swap(true, Ordering::Relaxed) {
@@ -812,14 +1168,75 @@ fn compute_waits() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_PIPELINE_COMPUTE_WAIT").is_none_or(|v| v != "0"))
 }
 
-/// Makes `p` on this thread if it is not made yet (waiting for a worker
-/// that is making it); whether it has a host pipeline.
+/// Whether nothing will ever make it: left out on purpose, given up on
+/// ([`left_out_why`]), or refused by the driver or the translator (`made` is
+/// `Some(None)`). A pipeline still being made is not one: the next dispatch
+/// asks again.
+pub(crate) fn unmakeable(p: &Pending) -> bool {
+    p.left_out_why().is_some() || matches!(p.made.get(), Some(None))
+}
+
+/// Makes `p` made (waiting for a worker that is making it); whether it has a
+/// host pipeline. A draw or dispatch that finds it unmade queues it and waits
+/// within the frame's budget ([`wait`]); only when it is still unclaimed and
+/// every worker is busy does this thread build it — the last resort that keeps
+/// the title from stalling on a queue nobody serves. A title thread inside
+/// `CreatePipelineState` is a frame that never ends: in the freeze of
+/// 2026-12-01 seven builds never returned, and a thread blocked there stops
+/// the frames the waiting budgets are counted in.
 pub(crate) fn now(p: &Arc<Pending>) -> bool {
-    if p.left_out.is_some() {
+    if p.left_out_why().is_some() {
         return false;
     }
-    p.make();
+    if p.made.get().is_none() {
+        let frame = crate::frame::current();
+        start(p, REQUESTED);
+        if !p.retry_waits() {
+            wait(p, frame);
+        }
+        // A worker that took it is making it; a free one will. Claimed under
+        // the queue's own state, so that no worker takes it a second time.
+        if p.made.get().is_none()
+            && p.left_out_why().is_none()
+            && every_worker_busy()
+            && !POOL_EXHAUSTED.load(Ordering::Relaxed)
+            && let Some(_inline) = claim_inline()
+            && p.queue_state.compare_exchange(REQUESTED, MAKING, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
+            p.make();
+        }
+    }
     p.made.get().is_some_and(|made| made.is_some())
+}
+
+/// Whether every worker that can take a new pipeline is inside a build now
+/// ([`now`]'s last resort). Asked-for workers count as workers; the screen
+/// workers do not — a pass over the screen goes first in the queue, so a
+/// screen worker that was free took it before any wait ran out.
+fn every_worker_busy() -> bool {
+    ACTIVE.load(Ordering::Relaxed) >= GENERAL_WORKERS.load(Ordering::Relaxed) + asked_workers()
+}
+
+/// Inline builds on a title thread now ([`claim_inline`]): deliberately at
+/// most one, because a build that never returns cannot be taken back. It
+/// leaves the counter taken, so every later draw drops instead of putting a
+/// second title thread inside the driver — the freeze this module exists to
+/// avoid — and no further inline build is started for the run.
+static INLINE_BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+/// Claims the one inline build [`now`] may make; `None` while one is in
+/// flight. Released when the build returns.
+fn claim_inline() -> Option<Inline> {
+    INLINE_BUILDS.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).ok().map(|_| Inline)
+}
+
+/// A claimed inline build ([`claim_inline`]).
+struct Inline;
+
+impl Drop for Inline {
+    fn drop(&mut self) {
+        INLINE_BUILDS.store(0, Ordering::Release);
+    }
 }
 
 /// `VICTORY_PIPELINE_PREFETCH=0`: the early list's pipelines are started only
@@ -893,7 +1310,7 @@ pub(crate) fn early(p: &Arc<Pending>) {
 }
 
 fn early_start(p: &Arc<Pending>) {
-    if p.left_out.is_some() {
+    if p.left_out_why().is_some() {
         return;
     }
     let screen = p.screen && screens_first() && screen_early();
@@ -1068,6 +1485,7 @@ fn wait_for_pipeline(p: &Pending, started: Instant, budget: Duration) -> bool {
     // shared slot. The cooldown can expire before the waiter runs again;
     // only a future demand can queue another attempt.
     while p.made.get().is_none()
+        && p.left_out_why().is_none()
         && !p.retry_waits()
         && !(p.driver_oom.load(Ordering::Relaxed) && p.queue_state.load(Ordering::Relaxed) == NOT_QUEUED)
     {
@@ -1805,6 +2223,9 @@ fn workers() -> bool {
             let spawned = std::thread::Builder::new()
                 .name(format!("victory-pipelines-{i}"))
                 .spawn(move || {
+                    // A build on this thread may be abandoned by the watchdog
+                    // ([`give_up`]); the title's own is only logged.
+                    WORKER.with(|worker| worker.set(true));
                     use windows_sys::Win32::System::Threading::{
                         GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_NORMAL,
                     };
@@ -1851,6 +2272,12 @@ fn workers() -> bool {
                         if !screens_only {
                             ACTIVE.fetch_add(1, Ordering::Relaxed);
                         }
+                        // A build that never returns never reaches the two
+                        // decrements below: its slot stays counted, as it is
+                        // still taken. The watchdog counts those threads
+                        // ([`ABANDONED_WORKERS`]) and refuses inline builds
+                        // once all are gone; the counters cannot be reclaimed
+                        // here, as the thread cannot be.
                         p.make();
                         p.maker.store(0, Ordering::SeqCst);
                         if !screens_only {
@@ -2389,8 +2816,8 @@ mod tests {
     /// "being made" (some 630 indirect dispatches a frame were, in every gameplay frame).
     #[test]
     fn pipelines_left_out_are_counted_and_never_queued() {
-        let mut p = Pending::new(Vec::new(), None);
-        p.left_out = Some("shades ray-tracing hits without BVH, left out");
+        let p = Pending::new(Vec::new(), None);
+        let _ = p.left_out.set("shades ray-tracing hits without BVH, left out");
         let p = Arc::new(p);
         let before = LEFT_OUT.load(Ordering::Relaxed);
         assert!(ready(&p).is_none());
@@ -2846,48 +3273,197 @@ mod tests {
             None,
             skip_dead_only,
         );
-        assert!(rt_skin.left_out.is_some());
+        assert!(rt_skin.left_out_why().is_some());
 
         let non_compute = Pending::new_with(
             vec![shader("vertex", b"CSComputeSkinningRigidVelocity_1")],
             None,
             skip_dead_only,
         );
-        assert_eq!(non_compute.left_out, None);
+        assert_eq!(non_compute.left_out_why(), None);
 
         let ped_skin = Pending::new_with(
             vec![shader("compute", b"CS_PedStandardSkinning_3")],
             None,
             skip_dead_only,
         );
-        assert_eq!(ped_skin.left_out, None);
+        assert_eq!(ped_skin.left_out_why(), None);
 
         let gather_without_opt_in = Pending::new_with(
             vec![shader("compute", b"CS_Primary_GatherCopy_1")],
             None,
             skip_dead_only,
         );
-        assert_eq!(gather_without_opt_in.left_out, None);
+        assert_eq!(gather_without_opt_in.left_out_why(), None);
 
         let gather_independent = Pending::new_with(
             vec![shader("compute", b"CS_Primary_GatherCopy_1")],
             None,
             gather_only,
         );
-        assert!(gather_independent.left_out.is_some());
+        assert!(gather_independent.left_out_why().is_some());
 
         let rt_skin_under_gather_only = Pending::new_with(
             vec![shader("compute", b"CSComputeSkinningRigidVelocity_1")],
             None,
             gather_only,
         );
-        assert_eq!(rt_skin_under_gather_only.left_out, None);
+        assert_eq!(rt_skin_under_gather_only.left_out_why(), None);
 
         let rt_skin_default = Pending::new_with(
             vec![shader("compute", b"CSComputeSkinningRigidVelocity_1")],
             None,
             default_off,
         );
-        assert_eq!(rt_skin_default.left_out, None);
+        assert_eq!(rt_skin_default.left_out_why(), None);
+    }
+
+    /// A build is given up on only at or past the limit, and never with the
+    /// switch off (`VICTORY_PIPELINE_GIVE_UP_MS=0`).
+    #[test]
+    fn a_build_is_given_up_on_only_at_or_past_its_limit() {
+        let began = Instant::now();
+        let at = |ms| began + Duration::from_millis(ms);
+        assert!(!expired(None, began, at(3_600_000)), "switched off: never");
+        assert!(!expired(Some(Duration::from_secs(10)), began, at(9_999)));
+        assert!(expired(Some(Duration::from_secs(10)), began, at(10_000)));
+        assert!(expired(Some(Duration::from_secs(10)), began, at(60_000)));
+    }
+
+    /// The watchdog takes the builds past the limit, leaves the rest (and
+    /// waits for the soonest of them), and drops the ones made meanwhile.
+    #[test]
+    fn the_watchdog_takes_only_the_builds_past_their_limit() {
+        let old = Arc::new(Pending::new(Vec::new(), None));
+        let young = Arc::new(Pending::new(Vec::new(), None));
+        let made = Arc::new(Pending::new(Vec::new(), None));
+        let _ = made.made.set(None);
+        let now = Instant::now();
+        let mut list = vec![
+            Building {
+                p: old.clone(),
+                began: now - Duration::from_secs(11),
+                worker: true,
+            },
+            Building {
+                p: young.clone(),
+                began: now,
+                worker: true,
+            },
+            Building {
+                p: made.clone(),
+                began: now - Duration::from_secs(30),
+                worker: true,
+            },
+        ];
+        let (due, next) = due_builds(&mut list, Duration::from_secs(10));
+        assert_eq!(due.len(), 1);
+        assert!(Arc::ptr_eq(&due[0].p, &old));
+        assert!(next.is_some_and(|rest| rest <= Duration::from_secs(10)));
+        assert_eq!(list.len(), 1, "the young one is kept, the made one leaves");
+        assert!(Arc::ptr_eq(&list[0].p, &young));
+    }
+
+    /// One abandonment leaves a worker's build out for this run only; the
+    /// second leaves the key out from creation on every run after, and the
+    /// title's own build is never marked (its frame waits on it).
+    #[test]
+    fn a_given_up_build_is_left_out_at_once_and_named_after_the_second_time() {
+        let key = "00112233445566778899aabbccddeeff";
+        let quiet = DeadRtPolicy {
+            skip_dead: false,
+            skip_gather_copy: false,
+        };
+        let one = || {
+            let mut p = Pending::new(Vec::new(), None);
+            p.key = key.to_owned();
+            Arc::new(p)
+        };
+        let first = one();
+        assert!(left_out_now(&first.shaders, quiet, key).is_none(), "not given up on yet");
+        give_up(&Building {
+            p: first.clone(),
+            began: Instant::now(),
+            worker: true,
+        });
+        assert_eq!(first.left_out_why(), Some(GAVE_UP_REASON), "this run drops its draws");
+        assert_eq!(
+            left_out_now(&[], quiet, key),
+            None,
+            "one stall is not enough to leave it out of later runs"
+        );
+
+        // A second `Pending` of the same key in the same run is the same
+        // abandonment, not a second one.
+        let second = one();
+        give_up(&Building {
+            p: second.clone(),
+            began: Instant::now(),
+            worker: true,
+        });
+        assert_eq!(super::super::library::attempts(key), 1);
+        assert_eq!(left_out_now(&[], quiet, key), None, "one run counts once");
+
+        // An earlier run's line, as the file keeps it.
+        super::super::library::note_gave_up(key);
+        assert_eq!(
+            left_out_now(&[], quiet, key),
+            Some(GAVE_UP_REASON),
+            "a second run's abandonment leaves the key out before its build starts"
+        );
+        assert_eq!(left_out_now(&[], quiet, "ffeeddccbbaa99887766554433221100"), None);
+    }
+
+    /// One run counts a key once however many `Pending`s of it hang: the title
+    /// makes one per `CreatePipelineState`, so a single stall asked for twice
+    /// must not reach the two-run threshold.
+    #[test]
+    fn one_run_counts_a_key_once_whatever_asks_for_it() {
+        let key = "ffeeddccbbaa99887766554433221102";
+        let one = || {
+            let mut p = Pending::new(Vec::new(), None);
+            p.key = key.to_owned();
+            Arc::new(p)
+        };
+        for _ in 0..3 {
+            give_up(&Building {
+                p: one(),
+                began: Instant::now(),
+                worker: true,
+            });
+        }
+        assert_eq!(super::super::library::attempts(key), 1);
+        assert_eq!(
+            left_out_now(&[], DeadRtPolicy { skip_dead: false, skip_gather_copy: false }, key),
+            None
+        );
+    }
+
+    /// Only one inline build runs at a time; a stuck one keeps the claim, so
+    /// later draws drop instead of putting a second title thread in the driver.
+    #[test]
+    fn only_one_inline_build_runs_and_a_stuck_one_keeps_its_claim() {
+        let first = claim_inline().expect("nothing else is building inline");
+        assert!(claim_inline().is_none(), "one inline build at a time");
+        drop(first);
+        let second = claim_inline().expect("released when the build returns");
+        drop(second);
+    }
+
+    /// The title's own build is logged and left retryable: nothing is dropped
+    /// for a pipeline that is still being made on its frame's thread.
+    #[test]
+    fn the_titles_own_build_is_not_left_out_when_it_does_not_return() {
+        let key = "ffeeddccbbaa99887766554433221101";
+        let mut p = Pending::new(Vec::new(), None);
+        p.key = key.to_owned();
+        let p = Arc::new(p);
+        give_up(&Building {
+            p: p.clone(),
+            began: Instant::now(),
+            worker: false,
+        });
+        assert_eq!(p.left_out_why(), None);
+        assert_eq!(left_out_now(&[], DeadRtPolicy { skip_dead: false, skip_gather_copy: false }, key), None);
     }
 }

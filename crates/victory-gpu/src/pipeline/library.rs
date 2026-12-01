@@ -47,7 +47,7 @@
 //! 16,352 of 16,384 pages read zeros with the handle closed, none with it
 //! open (the test below). `VICTORY_LIBRARY_HANDLE=0`: closed, as before.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, RwLock};
@@ -924,6 +924,122 @@ fn crashed(name: &str) -> bool {
         .contains(name)
 }
 
+/// Title pipelines whose build never returned (keys, one per line, with an
+/// optional count: `key` counts once, `key 3` three times; the lines are
+/// summed per key), beside the library: left out on later runs once the
+/// count reaches [`GAVE_UP_ATTEMPTS`]. Written by the watchdog
+/// (`make::give_up_limit`) when a worker's build outlives its limit: the
+/// thread inside the driver cannot be reclaimed, and a run that asked for the
+/// same pipeline again would hang on it again (the freeze of 2026-12-01).
+/// Two abandonments are needed because one 10 s stall from machine load must
+/// not blacklist a perfectly good pipeline for every run that follows.
+/// `crashed.txt`'s shape: appended as it happens, summed on load (a bare key,
+/// as earlier builds wrote, is one).
+const GAVE_UP_FILE: &str = "gave-up.txt";
+
+/// How many times a key must have been given up on before it is left out.
+pub(super) const GAVE_UP_ATTEMPTS: u32 = 2;
+
+/// How many times each key was given up on (this and earlier runs), and which
+/// ones were already told of ([`gave_up`]).
+#[derive(Default)]
+struct GivenUp {
+    attempts: HashMap<String, u32>,
+    told: HashSet<String>,
+}
+
+/// The keys given up on in this or an earlier run ([`note_gave_up`]).
+static GAVE_UP: Mutex<Option<GivenUp>> = Mutex::new(None);
+
+/// The counts a [`GAVE_UP_FILE`] holds: a line adds one to its key, or the
+/// number after it.
+fn given_up(listed: &str) -> HashMap<String, u32> {
+    let mut attempts: HashMap<String, u32> = HashMap::new();
+    for line in listed.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else { continue };
+        let n = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1).max(1);
+        *attempts.entry(key.to_owned()).or_insert(0) += n;
+    }
+    attempts
+}
+
+fn gave_up_ones() -> std::sync::MutexGuard<'static, Option<GivenUp>> {
+    let mut gave = GAVE_UP.lock().unwrap_or_else(|e| e.into_inner());
+    if gave.is_none() {
+        let listed = DIR
+            .get()
+            .and_then(|d| std::fs::read_to_string(d.join(GAVE_UP_FILE)).ok())
+            .unwrap_or_default();
+        let attempts = given_up(&listed);
+        let honoured = attempts.values().filter(|&&n| n >= GAVE_UP_ATTEMPTS).count();
+        tracing::info!(
+            pipelines = attempts.len(),
+            left_out = honoured,
+            attempts = GAVE_UP_ATTEMPTS,
+            "title pipelines given up on in an earlier run"
+        );
+        *gave = Some(GivenUp { attempts, told: HashSet::new() });
+    }
+    gave
+}
+
+/// Whether a build of the title pipeline with `key` never returned in this or
+/// an earlier run, [`GAVE_UP_ATTEMPTS`] times or more: it is left out, as one
+/// whose compiler crashed is ([`crashed`]). Tells the log once per key.
+pub(crate) fn gave_up(key: &str) -> bool {
+    let mut gave = gave_up_ones();
+    let Some(all) = gave.as_mut() else { return false };
+    let attempts = all.attempts.get(key).copied().unwrap_or(0);
+    if attempts < GAVE_UP_ATTEMPTS {
+        return false;
+    }
+    if all.told.insert(key.to_owned()) {
+        tracing::info!(
+            key,
+            attempts,
+            "a title pipeline given up on more than once before is left out"
+        );
+    }
+    true
+}
+
+/// How many times a build of the title pipeline with `key` was given up on, in
+/// this or an earlier run (0: never).
+pub(crate) fn attempts(key: &str) -> u32 {
+    let gave = gave_up_ones();
+    gave.as_ref().and_then(|all| all.attempts.get(key).copied()).unwrap_or(0)
+}
+
+/// Notes that a build of the title pipeline with `key` never returned; the
+/// count is returned, and the key is left out once it reaches
+/// [`GAVE_UP_ATTEMPTS`]. Crash-safe: a line is appended per abandonment, so a
+/// run that ends suddenly loses none and a shared folder only ever gains
+/// lines. The line is written in one call: two would let two runs sharing the
+/// folder interleave halves of it.
+pub(crate) fn note_gave_up(key: &str) -> u32 {
+    let mut gave = gave_up_ones();
+    let attempts = {
+        let all = gave.get_or_insert_default();
+        let attempts = all.attempts.entry(key.to_owned()).or_insert(0);
+        *attempts += 1;
+        *attempts
+    };
+    if let Some(dir) = DIR.get() {
+        use std::io::Write;
+        let line = format!("{key}\n");
+        match std::fs::OpenOptions::new().create(true).append(true).open(dir.join(GAVE_UP_FILE)) {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(line.as_bytes()) {
+                    tracing::warn!(error = %e, "a pipeline given up on could not be noted");
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "a pipeline given up on could not be noted"),
+        }
+    }
+    attempts
+}
+
 thread_local! {
     /// The pipeline the driver makes on this thread.
     static MAKING: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -1053,6 +1169,13 @@ pub(super) fn pipeline(
         create()
     };
     let wide = HSTRING::from(name);
+    // A compile that never returns keeps this permit for the rest of the run
+    // (`compilemem::Permit` releases only through its `Drop`, on the build's
+    // own thread): `State.running` is never empty again, which disables
+    // `try_start`'s one-at-a-time escape hatch under the soft floor and
+    // inflates later size estimates by the stuck compile's share. It is not
+    // released from here: `compilemem` has no way to finish another thread's
+    // compile, and doing it from here would double-count its memory.
     let admit = || crate::compilemem::begin(name);
     let Some(library) = library().filter(|_| !STATIC_SAMPLERS.get()) else {
         // The driver's compiler takes gigabytes for a big program, and where
@@ -1806,6 +1929,19 @@ mod tests {
     fn a_save_buffer_the_host_cannot_give_is_refused() {
         assert!(zeroed(usize::MAX / 2).is_none());
         assert_eq!(zeroed(100).as_deref(), Some(&[0u8; 100][..]));
+    }
+
+    /// `gave-up.txt` adds up per key: a bare key counts once (as earlier
+    /// builds wrote them), a count after it counts that many, and repeated
+    /// lines add: two is the number that leaves a pipeline out.
+    #[test]
+    fn gave_up_keys_are_the_lines_of_its_file() {
+        let listed = "00112233445566778899aabbccddeeff\n\n ffeeddccbbaa99887766554433221100 \n00112233445566778899aabbccddeeff\nffeeddccbbaa99887766554433221100\t2\n";
+        let attempts = given_up(listed);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts["00112233445566778899aabbccddeeff"], 2, "two bare lines");
+        assert_eq!(attempts["ffeeddccbbaa99887766554433221100"], 3, "a bare one and a counted one, spaces and tabs alike");
+        assert!(attempts.values().all(|&n| n >= GAVE_UP_ATTEMPTS));
     }
 
     /// Names spread over the shards by their first hex digits; a name that
