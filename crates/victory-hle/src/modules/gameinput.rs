@@ -191,6 +191,31 @@ fn pad_key(key: &KeyState) -> u8 {
     }
 }
 
+/// Two virtual keys as the same key: the same code, or a generic modifier and one of its
+/// sides. The keyboard reports the sides (`KeyState::virtual_key` is 0xA0/0xA1 for shift,
+/// 0xA2/0xA3 for control, 0xA4/0xA5 for alt, as [`FALLBACK_BUTTONS`] and the sampler have
+/// them), while `bindings.ini`'s `Shift` is the generic 16 (`mnk::key`): without this a file
+/// that says Shift was never pressed. A side is still one side: `LSHIFT` does not match a
+/// right shift.
+fn same_vk(a: u8, b: u8) -> bool {
+    let generic = |vk: u8| match vk {
+        0xA0 | 0xA1 => 0x10,
+        0xA2 | 0xA3 => 0x11,
+        0xA4 | 0xA5 => 0x12,
+        _ => vk,
+    };
+    a == b
+        || (matches!(a, 0x10..=0x12) || matches!(b, 0x10..=0x12))
+            && generic(a) == generic(b)
+}
+
+/// Whether the held key `pressed` is the key `vk` that `bindings.ini` binds: a letter by its
+/// place ([`pad_key`], and its virtual key too, as the fold always took it), anything else by
+/// its virtual key with the generic modifiers counting as either side ([`same_vk`]).
+fn same_key(pressed: &KeyState, vk: u8) -> bool {
+    same_vk(pad_key(pressed), vk) || same_vk(pressed.virtual_key, vk)
+}
+
 /// A gamepad reading: triggers 0 to 1, sticks -1 to 1 (up positive).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -425,6 +450,19 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     if !native_mouse_enabled() && let Some(state) = mnk::sample() {
         return state;
     }
+    // With mouse and keyboard on, `bindings.ini`'s buttons count, and a key it binds
+    // drives only what it binds there, not also the table's button (F was the left
+    // stick's click in the table and the Y button, get in a vehicle, in the file).
+    #[cfg(windows)]
+    let bound = mnk::bound_buttons();
+    #[cfg(not(windows))]
+    let bound: Option<Vec<(u8, u32)>> = None;
+    stand_in_pad(keys, seat, bound.as_deref())
+}
+
+/// The stand-in pad, from the held keys, the seat and the file's buttons (`None`: no
+/// `bindings.ini`, so only the table's keys count).
+fn stand_in_pad(keys: &[KeyState], seat: VehicleSeat, bound: Option<&[(u8, u32)]>) -> PadState {
     let on_key = |vk: u8| -> f32 {
         if keys.iter().any(|k| pad_key(k) == vk) {
             1.0
@@ -434,22 +472,18 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
     };
     let on = |control| on_key(fallback_key(control));
     let driving = seat == VehicleSeat::Driver;
-    // With mouse and keyboard on, `bindings.ini`'s buttons count, and a key it binds
-    // drives only what it binds there, not also the table's button (F was the left
-    // stick's click in the table and the Y button, get in a vehicle, in the file).
-    #[cfg(windows)]
-    let bound = mnk::bound_buttons();
-    #[cfg(not(windows))]
-    let bound: Option<Vec<(u8, u32)>> = None;
     // A button the file binds is driven by its bound keys only: the table's
     // own key for it would otherwise still work (Ctrl was the table's right
     // stick click and the file's left stick click, so it did both). Upstream's
     // `rebound` drops a key the file binds; `bound_bits` drops the whole button
     // it binds, so the table's other key for that button cannot fire it either.
-    let bound_bits = bound
-        .as_ref()
-        .map_or(0, |b| b.iter().fold(0, |all, &(_, bit)| all | bit));
-    let rebound = |vk: u8| bound.as_ref().is_some_and(|b| b.iter().any(|&(key, _)| key == vk));
+    // Both compare as [`same_vk`] does, so a file's generic `Shift` (16) also
+    // takes the table's LShift/RShift entries with it.
+    let bound_bits = bound.map_or(0, |b| b.iter().fold(0, |all, &(_, bit)| all | bit));
+    let rebound = |vk: u8| bound.is_some_and(|b| b.iter().any(|&(key, _)| same_vk(key, vk)));
+    // While driving, shift and control are the throttle and the brake (`left_y`), not the
+    // stick clicks: the table's sided entries 0xA0..=0xA3 are left out. The table holds no
+    // generic code, so that test is not widened here.
     let buttons = FALLBACK_BUTTONS
         .iter()
         .filter(|&&(vk, bit)| {
@@ -459,10 +493,10 @@ fn fallback_for_seat(keys: &[KeyState], seat: VehicleSeat) -> PadState {
                 && on_key(vk) != 0.0
         })
         .fold(0, |all, (_, bit)| all | bit);
-    let buttons = bound.iter().flatten().fold(buttons, |all, &(vk, bit)| {
+    let buttons = bound.unwrap_or_default().iter().fold(buttons, |all, &(vk, bit)| {
         // A bound letter counts by its place, as the table's do ([`pad_key`]); other keys
-        // by their virtual key.
-        if keys.iter().any(|k| pad_key(k) == vk || k.virtual_key == vk) { all | bit } else { all }
+        // by their virtual key, with the generic modifiers as either side ([`same_key`]).
+        if keys.iter().any(|k| same_key(k, vk)) { all | bit } else { all }
     });
     let (left_trigger, right_trigger, left_y) = if driving {
         (
@@ -5383,6 +5417,84 @@ mod tests {
         assert_eq!(first.rt_override, Some(1.0));
         assert_eq!((ws.cx, ws.cy), (0.0, 0.0));
         assert!(ws.cursor_initialized);
+    }
+
+    /// The keyboard reports the sides (0xA0 left shift, 0xA1 right) while `bindings.ini`'s
+    /// `Shift` is the generic 16: a bound `Shift` takes either, and a sided name one side.
+    #[test]
+    fn a_generic_modifier_matches_both_sides_and_a_sided_name_one() {
+        assert!(same_vk(16, 0xA0) && same_vk(16, 0xA1));
+        assert!(same_vk(0xA0, 16) && same_vk(0xA1, 16));
+        assert!(same_vk(17, 0xA2) && same_vk(17, 0xA3));
+        assert!(same_vk(18, 0xA4) && same_vk(18, 0xA5));
+        // A side is one side, and a generic code is not another one's.
+        assert!(same_vk(0xA0, 0xA0) && !same_vk(0xA0, 0xA1));
+        assert!(!same_vk(16, 17) && !same_vk(16, 0xA4) && !same_vk(16, b'A'));
+        // A held side still finds its own name and no other.
+        assert!(same_key(&key(0xA1), 0xA1) && !same_key(&key(0xA1), 0xA0));
+        assert!(same_key(&key(0xA3), 17) && !same_key(&key(0xA3), 18));
+    }
+
+    /// `A = Shift, Enter` in the file, as the title sees it: sprint holds on either shift,
+    /// and Enter still presses A.
+    #[test]
+    fn a_bound_shift_is_pressed_by_either_side_and_enter_still_presses_a() {
+        let bound = mnk::parsed_buttons("A = Shift, Enter").unwrap();
+        let pad = |keys: &[KeyState]| stand_in_pad(keys, VehicleSeat::None, Some(&bound));
+
+        assert_eq!(pad(&[key(0xA0)]).buttons, A, "left shift");
+        assert_eq!(pad(&[key(0xA1)]).buttons, A, "right shift");
+        assert_eq!(pad(&[key(13)]).buttons, A, "Enter");
+        assert_eq!(pad(&[key(0xA0), key(13)]).buttons, A);
+        // The table's own LShift entry (L3) does not also fire: the file binds Shift.
+        assert_eq!(pad(&[key(0xA0)]).buttons & LEFT_STICK, 0);
+        // On foot and driving: holding sprint still presses A (the file's choice).
+        assert_eq!(stand_in_pad(&[key(0xA1)], VehicleSeat::Driver, Some(&bound)).buttons, A);
+    }
+
+    /// A side bound on purpose is that side alone.
+    #[test]
+    fn a_sided_name_is_pressed_by_its_side_only() {
+        let bound = mnk::parsed_buttons(
+            "A = LSHIFT
+B = RSHIFT
+X = LCTRL
+Y = RCTRL
+LB = LALT
+RB = RALT",
+        )
+        .unwrap();
+        let pad = |vk: u8| stand_in_pad(&[key(vk)], VehicleSeat::None, Some(&bound)).buttons;
+
+        assert_eq!(pad(0xA0), A);
+        assert_eq!(pad(0xA1), B);
+        assert_eq!(pad(0xA2), X);
+        assert_eq!(pad(0xA3), Y);
+        assert_eq!(pad(0xA4), LEFT_SHOULDER);
+        assert_eq!(pad(0xA5), RIGHT_SHOULDER);
+        // The generic 16 never arrives from the sampler; were it to, it is both sides.
+        assert_eq!(pad(16), A | B);
+    }
+
+    /// A letter still counts by its place ([`pad_key`]), as the table's own keys do.
+    #[test]
+    fn a_bound_letter_still_matches_by_its_place() {
+        let bound = mnk::parsed_buttons("A = A\nB = W").unwrap();
+        let at = |scan_code: u32, virtual_key: u8| KeyState {
+            scan_code,
+            virtual_key,
+            ..Default::default()
+        };
+        // A's place (scan 0x1E) with Q printed on it: still A, not the letter it shows.
+        assert_eq!(stand_in_pad(&[at(0x1E, b'Q')], VehicleSeat::None, Some(&bound)).buttons, A);
+        // W's place (scan 0x11) is W whatever it prints.
+        assert_eq!(stand_in_pad(&[at(0x11, b'Z')], VehicleSeat::None, Some(&bound)).buttons, B);
+        // A letter in none of the pad's places is no pad key at all.
+        assert_eq!(
+            stand_in_pad(&[at(0x30, b'B')], VehicleSeat::None, Some(&bound)).buttons,
+            0,
+            "B's place is not a bound letter"
+        );
     }
 
     #[test]

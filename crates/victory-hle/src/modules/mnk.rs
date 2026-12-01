@@ -187,8 +187,14 @@ fn key(name: &str) -> Option<u8> {
         "TAB" => 9,
         "ENTER" => 13,
         "SHIFT" => 16,
+        "LSHIFT" => 0xA0,
+        "RSHIFT" => 0xA1,
         "CTRL" => 17,
+        "LCTRL" => 0xA2,
+        "RCTRL" => 0xA3,
         "ALT" => 18,
+        "LALT" => 0xA4,
+        "RALT" => 0xA5,
         "ESC" => 27,
         "SPACE" => 32,
         "LEFT" => 37,
@@ -397,6 +403,13 @@ pub(crate) fn bound_buttons() -> Option<Vec<(u8, u32)>> {
     config().map(|b| b.buttons.clone())
 }
 
+/// A file's buttons, as the stand-in pad's fold sees them, for tests that start from
+/// `bindings.ini`'s own text instead of a hand-built table.
+#[cfg(test)]
+pub(crate) fn parsed_buttons(file: &str) -> Option<Vec<(u8, u32)>> {
+    parse(file).ok().map(|b| b.buttons)
+}
+
 pub(crate) fn enabled() -> bool {
     config().is_some()
 }
@@ -581,6 +594,31 @@ mod tests {
         assert_eq!(of(PadControl::B), Some(vec![]));
         assert_eq!(of(PadControl::RightStickUp), None, "the mouse");
     }
+
+    /// `SHIFT`/`CTRL`/`ALT` stay the generic codes (either side), and the sided names bind
+    /// one side on purpose, as the keyboard's `KeyState`s report them.
+    #[test]
+    fn a_sided_name_binds_that_side_and_a_generic_name_both() {
+        let b = parse(
+            "A = Shift, Ctrl, Alt
+B = LShift
+X = RShift
+Y = LCtrl, RCtrl
+LB = LAlt, RAlt",
+        )
+        .unwrap();
+        assert!(b.buttons.contains(&(16, A)));
+        assert!(b.buttons.contains(&(17, A)));
+        assert!(b.buttons.contains(&(18, A)));
+        assert!(b.buttons.contains(&(0xA0, B)));
+        assert!(b.buttons.contains(&(0xA1, X)));
+        assert!(b.buttons.contains(&(0xA2, Y)));
+        assert!(b.buttons.contains(&(0xA3, Y)));
+        assert!(b.buttons.contains(&(0xA4, LEFT_SHOULDER)));
+        assert!(b.buttons.contains(&(0xA5, LEFT_SHOULDER)));
+        assert_eq!(key_name(0xA3), "0xA3", "still written as the code the file reads");
+    }
+
     #[test]
     fn continuous_motion_and_release() {
         let mut m = Mouse::default();
