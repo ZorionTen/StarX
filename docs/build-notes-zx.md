@@ -434,3 +434,56 @@ Regenerate (default = keyboard only, `--both` = both, always add `--bindings`):
 
 Kept for a one-file revert: `input_icons_kbm.prev.gfx` (before this change, wrong labels),
 `input_icons_kbm.kbdonly.gfx` (correct labels, keyboard only).
+
+## 2026-12-02: the merge, and the hair
+
+Merged `upstream/main` (550 commits, 16 files of conflicts) into the ZX fork. It is
+93% on-goal upstream work (GPU memory/copy 31%, other GPU correctness 22%, shader/JIT
+19%), and it independently merged several forks we had ported, so it was taken whole
+rather than as ~10 cherry-picks. What we kept by hand: the `listtrace` ring and every
+record site, the twin-copy bounds guard, `JOIN_BARRIERS`, `LAND_BATCH`, the SIMD
+detiler, `READBACK_LATE`, the WDDM pressure guard, PSO crash survival, and
+`bindings.ini` driving the stand-in pad. `victory-gpu` went from 928 to 1106 tests.
+
+### Named and fixed after the merge
+
+- **Pipeline compiles that never return.** A run froze 6+ minutes: seven
+  `CreatePipelineState` calls never came back (`compiles: 7 running, 1613 started,
+  1606 finished`), fifteen more crashed the driver's compiler (pattern: hair/strand
+  pipelines). `Pending::make_with` built inline on the title's own thread, so the
+  per-frame budgets could not help. Now: a watchdog abandons a build past
+  `VICTORY_PIPELINE_GIVE_UP_MS` (10 s), the key goes to `pipelines/gave-up.txt`, a key
+  seen twice is skipped from the start, `made` always beats a give-up, inline builds
+  are capped at one and refused once the pool is stuck. Three reviewer passes found
+  four real defects in the first version.
+- **Prompts.** The merge switched on the hook that redraws the icon movie with
+  keyboard-only caps, painting over the both-device replacement atlas. It now stands
+  down when a replacement stream serves that movie (`dstorage::replaces`).
+- **One key table.** The title was also given the raw key device and applied its own
+  stock keyboard table, so F1/tooltip (`bindings.ini`) and the working key disagreed.
+  With a bindings file set, it now gets the pad only.
+- **Sprint.** `mnk::key("SHIFT")` is the generic 16, the input path only ever reports
+  sided codes (0xA0/0xA1). Fixed with `same_vk`/`same_key`; `LSHIFT`/`RSHIFT` etc. are
+  names too.
+
+### Hair and beards: long spikes (open)
+
+After the merge, every character's hair and beard render as long spikes fanning out
+from the skull. Ruled out by run: `WC_NO_BACK=0`, `UAV_FOLD=0`, `CARD_ALL=0`,
+`MESH_TEST=skip` (streaks stayed, characters vanished - hair is mesh-drawn). The
+landing/shadow audit (`land.rs`, `shadow.rs`, `host.rs`, `watch.rs`) came back sound.
+The **pre-merge binary renders hair clean** (`0 - PLAY GTA6 (ZX) PREMERGE.cmd`, its own
+`VICTORY_CACHE_DIR`), so the merge caused it.
+
+Prime suspect: `44219270` *(Shaders: multiply all three PSV0 thread dimensions and keep
+output maxima in mesh_stride)*. It is the only mesh-shader change in the merge, and it
+changes the stride multiplying `SV_GroupID.x` for the console's `v5` input from the
+first PSV0 dimension to `X*Y*Z`. Hair is the title's 2D-group mesh work: with a larger
+stride, `groupId * stride` lands past the group's own count and the shader writes
+vertices into the wrong slots. `VICTORY_MESH_STRIDE_X=1` restores the pre-merge rule
+(keyed, so a cached translation cannot answer for the other rule). One run decides it.
+
+If that is not it, the next candidates in the same file pair, in order:
+`844200e9` (dword scalar/buffer accesses dropping two low address bits - a wrong
+address is a wrong vertex), `171c1023` (packed Z offsets in 3D shader samples),
+`033c372c` (packed word to all four channels stored as an integer).
