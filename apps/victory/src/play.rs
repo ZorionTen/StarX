@@ -252,6 +252,14 @@ const KEPT: &[&str] = &[
     // code read them, so the launcher's values never ran: the copy-back wait
     // for fills, the title's own beside-the-guard copies, and the mip cap
     // halving under VRAM pressure. Kept so a run can A/B them without a build.
+    // (ZX) The copy-classification and shader-dump diagnostics, the memory-class
+    // list, the range memo and the indexed heap spans: each is read by name at
+    // run time, so a launcher value must survive the sweep to be seen at all.
+    "VICTORY_COPY_CLASS",
+    "VICTORY_SHADER_SAVE",
+    "VICTORY_UNIFIED_BACK",
+    "VICTORY_RANGE_MEMO",
+    "VICTORY_INDEX_HEAP_SPANS",
     "VICTORY_FILL_TITLE",
     "VICTORY_COPY_BESIDE",
     "VICTORY_STORE_BESIDE",
