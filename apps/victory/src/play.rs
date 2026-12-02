@@ -248,6 +248,14 @@ const KEPT: &[&str] = &[
     // and usable in a release build.
     "VICTORY_LIST_TRACE",
     "VICTORY_RELAY",
+    // (ZX) The copy-composition switches the sweep used to clear before any
+    // code read them, so the launcher's values never ran: the copy-back wait
+    // for fills, the title's own beside-the-guard copies, and the mip cap
+    // halving under VRAM pressure. Kept so a run can A/B them without a build.
+    "VICTORY_FILL_TITLE",
+    "VICTORY_COPY_BESIDE",
+    "VICTORY_STORE_BESIDE",
+    "VICTORY_TEXTURE_PRESSURE_CAP",
     "VICTORY_LATE_WAIT",
 ];
 
