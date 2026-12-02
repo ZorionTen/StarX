@@ -933,11 +933,17 @@ pub(crate) static HEAP_BUFFER_MICROS: AtomicU64 = AtomicU64::new(0);
 #[cfg(feature = "diagnostics")]
 pub(crate) static HEAP_SPLIT: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 
-/// Passes after which every buffer slot of the heap was looked at again.
+/// Passes after which every buffer slot of the heap was looked at again,
+/// unless `VICTORY_HEAP_ROUND` names another ([`heap_round`]; with
+/// `VICTORY_HEAP_SPREAD=0` it is always this one, [`pass_round`]).
 const HEAP_ROUND: u64 = 16;
 
-/// The parts of a round (`HostHeap::buffer_slots_of`).
-const PARTS: usize = HEAP_ROUND as usize;
+/// The most parts a round is cut into: the part tables of
+/// [`heap_sweep::IndexedSweep`] are sized by it, so a [`heap_round`] is in
+/// range of them by construction (`1..=PARTS`, checked where it is read).
+const PARTS: usize = 64;
+
+const _: () = assert!(HEAP_ROUND <= PARTS as u64);
 
 /// A copy and the span of it that ranges cover.
 type Span<T> = (std::sync::Arc<T>, u64, u64);
@@ -952,8 +958,9 @@ mod heap_sweep;
 mod heap_sweep_tests;
 
 /// Whether the slots looked at again for no write are a part of them at
-/// every pass, each slot at every sixteenth (`VICTORY_HEAP_SPREAD=0`: all of
-/// them at every sixteenth pass, as before).
+/// every pass, each slot at every [`heap_round`]-th (`VICTORY_HEAP_SPREAD=0`:
+/// all of them on every sixteenth pass, as before: the round is then fixed
+/// at [`HEAP_ROUND`] and `VICTORY_HEAP_ROUND` shapes only the spread).
 ///
 /// All at once was some 115 ms on a thread that records the frame, every
 /// sixteenth frame (72,000 slots; run record-1: 11 ms a pass in the lines
@@ -962,6 +969,59 @@ mod heap_sweep_tests;
 fn heap_spread() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_HEAP_SPREAD").is_none_or(|v| v != "0"))
+}
+
+/// The round a pass uses: [`heap_round`] when the slots are spread over it,
+/// and the fixed [`HEAP_ROUND`] when they are not. With `VICTORY_HEAP_SPREAD=0`
+/// every slot is looked at on the pass that ends a round of 16, as before,
+/// whatever round `VICTORY_HEAP_ROUND` asks for.
+fn pass_round() -> u64 {
+    let round = heap_round();
+    if heap_spread() {
+        round
+    } else {
+        HEAP_ROUND
+    }
+}
+
+/// [`HEAP_ROUND`] from `VICTORY_HEAP_ROUND`'s value (`None`: unset): a round
+/// of `1..=PARTS`, else the default and why not, for the line at startup.
+///
+/// The range is checked against [`PARTS`] here, the one place the round is
+/// decided, so a round larger than the sweep's part tables cannot be made.
+fn heap_round_of(value: Option<&str>) -> (u64, Option<&'static str>) {
+    let Some(value) = value else {
+        return (HEAP_ROUND, None);
+    };
+    let round = value.trim().parse::<u64>();
+    match round {
+        Ok(round) if (1..=PARTS as u64).contains(&round) => (round, None),
+        Ok(_) => (HEAP_ROUND, Some("outside 1..=64")),
+        Err(_) => (HEAP_ROUND, Some("not a number")),
+    }
+}
+
+/// Passes after which every buffer slot of the heap is looked at again, as
+/// `VICTORY_HEAP_ROUND` chose it (`1..=PARTS`, 16 unless it says another);
+/// read once, and said once beside the sweep backend's line.
+fn heap_round() -> u64 {
+    static ROUND: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *ROUND.get_or_init(|| {
+        let value = std::env::var("VICTORY_HEAP_ROUND").ok();
+        let (round, why) = heap_round_of(value.as_deref());
+        if let (Some(value), Some(why)) = (value.as_deref(), why) {
+            tracing::warn!(
+                value,
+                why,
+                "heap sweep round: VICTORY_HEAP_ROUND ignored, every {HEAP_ROUND} frames instead (VICTORY_HEAP_ROUND)"
+            );
+        }
+        tracing::info!("heap sweep round: every {round} frames of the heap's slots are looked at again (VICTORY_HEAP_ROUND)");
+        if !heap_spread() {
+            tracing::info!("heap sweep round: VICTORY_HEAP_SPREAD=0, all slots on every {HEAP_ROUND}th pass instead (VICTORY_HEAP_ROUND)");
+        }
+        round
+    })
 }
 
 /// The host copy and range the buffer view of each of a heap's slots reads
@@ -1002,6 +1062,17 @@ impl<T> SweepState<T> {
         }
     }
 
+    /// Both backends cut into `round` parts (the tests' rounds, from 1 to
+    /// [`PARTS`]); the legacy one is told at every `forget_part`.
+    #[cfg(test)]
+    fn with_round(indexed: bool, round: u32) -> Self {
+        if indexed {
+            Self::Indexed(heap_sweep::IndexedSweep::new(round))
+        } else {
+            Self::Legacy(Default::default())
+        }
+    }
+
     fn clear(&mut self) {
         match self {
             Self::Legacy(sweep) => sweep.clear(),
@@ -1009,11 +1080,13 @@ impl<T> SweepState<T> {
         }
     }
 
-    /// Forgets the slots of one part (`HostHeap::buffer_slots_of`).
-    fn forget_part(&mut self, part: u32) {
+    /// Forgets the slots of one part of `round`
+    /// (`HostHeap::buffer_slots_of`): the pass and the sweep must agree on
+    /// the round, or a part would name different slots in each.
+    fn forget_part(&mut self, part: u32, round: u32) {
         match self {
-            Self::Legacy(sweep) => sweep.forget_part(part, PARTS as u32),
-            Self::Indexed(sweep) => sweep.forget_part(part),
+            Self::Legacy(sweep) => sweep.forget_part(part, round),
+            Self::Indexed(sweep) => sweep.forget_part(part, round),
         }
     }
 
@@ -1089,7 +1162,8 @@ impl<T> Default for SweepState<T> {
         Self::new(*INDEXED.get_or_init(|| {
             let indexed = crate::toggled!("VICTORY_INDEX_HEAP_SPANS");
             let backend = if indexed { "indexed" } else { "legacy" };
-            tracing::info!(backend, "heap buffer span sweep backend selected (VICTORY_INDEX_HEAP_SPANS)");
+            let round = pass_round();
+            tracing::info!(backend, round, "heap buffer span sweep backend selected (VICTORY_INDEX_HEAP_SPANS)");
             indexed
         }))
     }
@@ -1201,32 +1275,62 @@ impl<T> HeapRanges<T> {
 
 #[cfg(test)]
 mod heap_range_tests {
-    use super::{HEAP_ROUND, HeapRanges};
+    use super::{HEAP_ROUND, HeapRanges, PARTS, heap_round_of};
 
-    /// Round by round every slot is looked at again once, whatever was
-    /// written between, and what a slot holds is what was found last.
+    /// `VICTORY_HEAP_ROUND` unset is the default; a round of 1..=PARTS is
+    /// taken; anything else is the default and why, never a round the part
+    /// tables cannot hold.
+    #[test]
+    fn the_round_is_one_to_the_parts_or_the_default() {
+        assert_eq!(heap_round_of(None), (HEAP_ROUND, None));
+        assert_eq!(heap_round_of(Some("1")), (1, None));
+        assert_eq!(heap_round_of(Some("16")), (16, None));
+        assert_eq!(heap_round_of(Some(" 64 ")), (64, None));
+        for junk in ["0", "65", "1000", "-1", "abc", "16.0", ""] {
+            let (round, why) = heap_round_of(Some(junk));
+            assert_eq!(round, HEAP_ROUND, "{junk}");
+            assert!(why.is_some(), "{junk} took a round without a line");
+        }
+        // What the sweep's part tables hold, by construction rather than by
+        // the value's range only.
+        assert!(HEAP_ROUND <= PARTS as u64);
+        assert!((1..=PARTS as u64).contains(&heap_round_of(Some("64")).0));
+    }
+
+    /// Round by round every slot is looked at again once and only once, for
+    /// every round the tables allow, and what a slot holds is what was found
+    /// last.
     #[test]
     fn every_slot_is_looked_at_again_in_a_round() {
         const SLOTS: u32 = 1000;
-        let mut ranges = HeapRanges::default();
-        ranges.set(7, None);
-        assert_eq!(ranges.ranges().count(), 0);
-        for slot in (0..SLOTS).step_by(3) {
-            ranges.set(slot, Some(((), 0, 1)));
-        }
-        let parts = HEAP_ROUND as u32;
-        for pass in 1..=HEAP_ROUND {
-            let part = (pass % HEAP_ROUND) as u32;
-            ranges.forget_part(part, parts);
-            for slot in (0..SLOTS).step_by(3).filter(|slot| slot % parts == part) {
-                assert!(ranges.is_none(slot), "slot {slot} not forgotten");
-                ranges.set(slot, Some(((), pass, pass)));
+        for round in [1u32, 2, 3, HEAP_ROUND as u32, PARTS as u32] {
+            let mut ranges = HeapRanges::default();
+            ranges.set(7, None);
+            assert_eq!(ranges.ranges().count(), 0);
+            for slot in (0..SLOTS).step_by(3) {
+                ranges.set(slot, Some(((), 0, 1)));
             }
-            assert_eq!(ranges.ranges().count(), SLOTS.div_ceil(3) as usize);
+            // How often each slot was forgotten, over three rounds.
+            let mut looked = vec![0u32; SLOTS as usize];
+            for pass in 0..round as u64 * 3 {
+                let part = (pass % round as u64) as u32;
+                ranges.forget_part(part, round);
+                for slot in (0..SLOTS).step_by(3) {
+                    if ranges.is_none(slot) {
+                        assert_eq!(slot % round, part, "round={round} pass={pass} slot={slot}");
+                        looked[slot as usize] += 1;
+                        ranges.set(slot, Some(((), pass, pass)));
+                    }
+                }
+                assert_eq!(ranges.ranges().count(), SLOTS.div_ceil(3) as usize, "round={round} pass={pass}");
+            }
+            for slot in (0..SLOTS).step_by(3) {
+                assert_eq!(looked[slot as usize], 3, "round={round} slot={slot} looked at {} times in three rounds", looked[slot as usize]);
+            }
+            assert!(ranges.ranges().all(|r| r.1 != 0), "a slot not looked at in a round");
+            ranges.set(3, None);
+            assert_eq!(ranges.ranges().count(), SLOTS.div_ceil(3) as usize - 1);
         }
-        assert!(ranges.ranges().all(|r| r.1 != 0), "a slot not looked at in a round");
-        ranges.set(3, None);
-        assert_eq!(ranges.ranges().count(), SLOTS.div_ceil(3) as usize - 1);
     }
 
     /// The slots whose kept copy is a window taken over are found, and
@@ -2043,9 +2147,11 @@ fn heap_buffer_pass_as(
     // Per host heap: the host copy and range each slot's buffer view
     // reads, kept from pass to pass. Only the slots written since the
     // last pass are looked at again (83,000 slots a pass otherwise, 0.1 s
-    // at best); all of them every 16 passes, because a view of a
-    // released resource goes stale without a write, and a slot written
-    // before its memory had a host copy is only made then.
+    // at best); all of them every round of passes (16 by default,
+    // `VICTORY_HEAP_ROUND`), because a view of a released resource goes
+    // stale without a write, and a slot written before its memory had a
+    // host copy is only made then. With `VICTORY_HEAP_SPREAD=0` the round
+    // stays at 16 (all slots on one pass in 16), [`pass_round`].
     let mut kept = host.buffer_sweep.lock().unwrap_or_else(|e| e.into_inner());
     let BufferSweep { passes, ranges, unwatched, last_spans } = &mut *kept;
     // A timing turn of `VICTORY_AB` naming the backend: the ranges already
@@ -2054,8 +2160,11 @@ fn heap_buffer_pass_as(
     if let Some(indexed) = crate::ab::pick("VICTORY_INDEX_HEAP_SPANS") {
         ranges.change_backend(indexed);
     }
+    let round = pass_round();
     let changed = host.buffer_changes();
-    let all = !early && (*passes == 0 || (*passes % HEAP_ROUND == 0 && !heap_spread()));
+    // Spread off: all the slots on the pass that ends the round (16, as
+    // [`pass_round`] fixes it), as it always was.
+    let all = !early && (*passes == 0 || (*passes % round == 0 && !heap_spread()));
     let mut slots = if early {
         let mut slots = changed;
         slots.sort_unstable();
@@ -2066,8 +2175,8 @@ fn heap_buffer_pass_as(
         host.buffer_slots()
     } else if heap_spread() {
         // The written ones, and this pass's part of the others.
-        let (part, parts) = ((*passes % HEAP_ROUND) as u32, PARTS as u32);
-        ranges.forget_part(part);
+        let (part, parts) = ((*passes % round) as u32, round as u32);
+        ranges.forget_part(part, parts);
         let mut slots = host.buffer_slots_of(part, parts);
         slots.extend(changed);
         slots
@@ -2082,7 +2191,7 @@ fn heap_buffer_pass_as(
         HEAP_LOOKS[1].fetch_add(1, Ordering::Relaxed);
     }
     // Slots kept on a window a longer one took the place of are looked at
-    // now, not at their turn in the round (up to HEAP_ROUND passes later):
+    // now, not at their turn in the round (up to a round of passes later):
     // `look` makes them again on the longer one (`crate::shadow::grow`).
     // Meanwhile what shaders write through the one is not in the other
     // before the copy back and a refresh, a frame late.

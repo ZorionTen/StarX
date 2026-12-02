@@ -77,6 +77,10 @@ impl<T> CopySpan<T> {
 /// revisits the slots of that copy. Indices are reused after unlinking.
 pub(super) struct IndexedSweep<T> {
     parts: [Part; PARTS],
+    /// The parts a round is cut into (`super::pass_round`, `1..=PARTS`):
+    /// slot `s` is in part `s % round`, and only the first `round` tables
+    /// are used.
+    round: u32,
     members: Vec<Member>,
     vacant_members: Vec<u32>,
     copies: Vec<Option<CopySpan<T>>>,
@@ -85,10 +89,14 @@ pub(super) struct IndexedSweep<T> {
     views: u32,
 }
 
-impl<T> Default for IndexedSweep<T> {
-    fn default() -> Self {
+impl<T> IndexedSweep<T> {
+    /// A sweep of `round` parts, `1..=PARTS` by construction
+    /// (`super::pass_round` checks it where it is read).
+    pub(super) fn new(round: u32) -> Self {
+        assert!((1..=PARTS as u32).contains(&round), "a round is 1..=PARTS parts");
         Self {
             parts: std::array::from_fn(|_| Part::default()),
+            round,
             members: Vec::new(),
             vacant_members: Vec::new(),
             copies: Vec::new(),
@@ -96,6 +104,12 @@ impl<T> Default for IndexedSweep<T> {
             by_copy: ByCopy::default(),
             views: 0,
         }
+    }
+}
+
+impl<T> Default for IndexedSweep<T> {
+    fn default() -> Self {
+        Self::new(super::pass_round() as u32)
     }
 }
 
@@ -115,7 +129,9 @@ impl<T> IndexedSweep<T> {
 
     /// Retain the old memberships until the part is read again. At the end
     /// of the pass, remove precisely the ones that were not seen anew.
-    pub(super) fn forget_part(&mut self, part: u32) {
+    /// `round` must be the sweep's own: the parts name slots by it.
+    pub(super) fn forget_part(&mut self, part: u32, round: u32) {
+        assert_eq!(round, self.round, "a pass and the sweep disagree on the round");
         let part = &mut self.parts[part as usize];
         if part.revisiting {
             for slot in &mut part.slots {
@@ -126,8 +142,7 @@ impl<T> IndexedSweep<T> {
     }
 
     pub(super) fn set(&mut self, slot: u32, range: Option<Span<T>>) {
-        let p = slot as usize % PARTS;
-        let at = slot as usize / PARTS;
+        let (p, at) = (slot as usize % self.round as usize, slot as usize / self.round as usize);
         let mark = if self.parts[p].revisiting { SEEN } else { 0 };
         let old = self.parts[p].slots.get(at).copied().unwrap_or(0) & !SEEN;
         let Some((owner, from, to)) = range else {
@@ -228,17 +243,18 @@ impl<T> IndexedSweep<T> {
     #[cfg(any(test, feature = "diagnostics"))]
     pub(super) fn take_slots(&mut self, mut visit: impl FnMut(u32, Span<T>)) {
         self.finish();
-        for (part_index, part) in self.parts.iter().enumerate() {
+        let round = self.round as usize;
+        for (part_index, part) in self.parts.iter().take(round).enumerate() {
             for (row, &slot) in part.slots.iter().enumerate().filter(|(_, slot)| **slot != 0) {
                 let member = &self.members[(slot - 1) as usize];
                 let copy = self.copies[member.copy as usize].as_ref().expect("live member has a copy");
-                visit((row * PARTS + part_index) as u32, (copy.span.0.clone(), member.from, member.to));
+                visit((row * round + part_index) as u32, (copy.span.0.clone(), member.from, member.to));
             }
         }
     }
 
     pub(super) fn finish(&mut self) {
-        for p in 0..PARTS {
+        for p in 0..self.round as usize {
             if !std::mem::take(&mut self.parts[p].revisiting) {
                 continue;
             }
@@ -290,7 +306,8 @@ impl<T> IndexedSweep<T> {
     /// part's still-live slots itself.
     pub(super) fn slots_where(&self, f: impl Fn(&std::sync::Arc<T>) -> bool) -> Vec<u32> {
         let mut slots = Vec::new();
-        for (part_index, part) in self.parts.iter().enumerate() {
+        let round = self.round as usize;
+        for (part_index, part) in self.parts.iter().take(round).enumerate() {
             if part.revisiting {
                 continue;
             }
@@ -303,7 +320,7 @@ impl<T> IndexedSweep<T> {
                 let member = &self.members[(member - 1) as usize];
                 let copy = self.copies[member.copy as usize].as_ref().expect("a live member has a copy");
                 if f(&copy.span.0) {
-                    slots.push((row * PARTS + part_index) as u32);
+                    slots.push((row * round + part_index) as u32);
                 }
             }
         }

@@ -6,6 +6,9 @@
 # is pipeline and shader warm-up, not what the frame costs once running.
 set -uo pipefail
 LOGS=${LOGS:-/mnt/c/Users/ZorionTen/AppData/Local/victory/logs}; WARMUP=${WARMUP:-90}
+# WINDOW=n measures only n seconds after the warm-up (0: to the end). With a
+# loop run twice, WINDOW=lap makes the measured part the second, warm lap.
+WINDOW=${WINDOW:-0}
 
 if [ "$#" -gt 0 ]; then files=("$@"); else
     newest=$(ls -t "$LOGS" 2>/dev/null | head -1)
@@ -14,7 +17,7 @@ if [ "$#" -gt 0 ]; then files=("$@"); else
 fi
 for f in "${files[@]}"; do [ -s "$f" ] || { echo "zx-phases: missing or empty log: $f" >&2; exit 1; }; done
 
-awk -v warm="$WARMUP" '
+awk -v warm="$WARMUP" -v window="$WINDOW" '
 BEGIN {
   nq = split("frame_ms fps prep_ms copies_ms copies_mb tex_ms tex_mb gpu_ms cback_ms cback_mb card_ms submit_ms trefresh_ms", Q, " ")
   L["frame_ms"]="frame ms"; L["fps"]="fps"; L["prep_ms"]="preparing ms"; L["card_ms"]="card ms"
@@ -76,7 +79,9 @@ function finish(  i, k) {
     printf "%-18s %9s %9s %9s %9s %6d\n", L[k], P10[k], MED[k], P90[k], MEAN[k], N[k]
   }
   nr++; NAM[nr] = base(cur); for (i = 1; i <= nq; i++) M[nr, Q[i]] = (N[Q[i]] ? MED[Q[i]] + 0 : "")
-  printf "warm-up: first %d s skipped, %d samples dropped\n", warm, dropped; cur = ""
+  printf "warm-up: first %d s skipped, %d samples dropped\n", warm, dropped
+  if (window > 0) printf "window: %d s measured, %d samples past it\n", window, beyond
+  cur = ""
 }
 {
   if (FILENAME != cur) {
@@ -95,6 +100,7 @@ function finish(  i, k) {
   if (typ == "") next
   if (typ == "frame") seenf++
   if (ts != "" && t0 && epoch(ts) - t0 < warm) { dropped++; next }
+  if (ts != "" && t0 && window > 0 && epoch(ts) - t0 >= warm + window) { beyond++; next }
   if (typ == "frame") {
     # Prefix "13.7 fps, 78.6 ms/frame": number immediately before each unit.
     if (match($0, /[0-9.]+ fps,/)) { s = substr($0, RSTART, RLENGTH); sub(/ .*/, "", s); add("fps", s + 0) }

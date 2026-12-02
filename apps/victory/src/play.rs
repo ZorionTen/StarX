@@ -260,6 +260,13 @@ const KEPT: &[&str] = &[
     "VICTORY_UNIFIED_BACK",
     "VICTORY_RANGE_MEMO",
     "VICTORY_INDEX_HEAP_SPANS",
+    // (ZX) The heap's round of passes (`VICTORY_HEAP_ROUND`), whether its
+    // slots are looked at spread over them (`VICTORY_HEAP_SPREAD`), and the
+    // copy composition (`VICTORY_COPY_MODE`, diagnostics builds): each is
+    // read by name at run time, so a launcher value must survive the sweep.
+    "VICTORY_HEAP_ROUND",
+    "VICTORY_HEAP_SPREAD",
+    "VICTORY_COPY_MODE",
     "VICTORY_FILL_TITLE",
     "VICTORY_COPY_BESIDE",
     "VICTORY_STORE_BESIDE",
