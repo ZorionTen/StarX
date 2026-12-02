@@ -512,3 +512,41 @@ translator: compare `draw.rs`'s mesh/vertex submission against
 renders hair clean, so the fault is inside this merge).
 
 Branches kept: `zx/r-63e4`, `zx/r-8442`, `zx/r-171c` (one commit each on top of `main`).
+
+### 2026-12-02 (evening): a repeatable start, the cap, and the offline shader diff
+
+**One starting spot.** The title keeps a versioned file per save slot
+(`SARC0000` manual, `SARC0015` autosave) and auto-loads the newest: every run
+ended in a different place, so no two measurements were comparable. It has no
+quit, so it is always terminated. Now `scripts/zx-save-reset.sh capture` freezes
+the save tree and the launcher mirrors it over the live saves before each start
+(`robocopy /MIR`), with the **autosave slot removed**: the only save left is the
+manual one, so the game always resumes the same spot. Any autosave a run writes
+is deleted at the next start. Backups live in `<profile>/save-backups`.
+
+Two mistakes worth remembering: fabricating an autosave version (copying the
+manual save's files under the autosave slot) makes the loader refuse the slot
+("COULDN'T LOAD"); and restoring the player directory's *contents* over `saves/`
+flattens the `saves/<slot>/<player>/…` level, after which the game reports no
+saved games and prunes the slot. `capture` now refuses a tree without a slot
+directory.
+
+**`VICTORY_TEXTURE_MAX_DIM=512` is final.** Same route, same start, only the cap
+changed: frame median 77.3 → **72.5 ms**, fps 12.9 → **13.8**, copy-back 25.2 →
+**20.0 ms**, copies unchanged (29 → 28 ms), card 50.1 → 53.5 ms. The gain is in
+the copy-back wait, not the copies; the card pays ~3.4 ms of it back.
+
+**Copy traffic is the wall, and it is fragmented.** ~68 MB a frame in ~7 500
+ranges (≈3 KB each) for 28 ms — per-range cost, not bandwidth. To decide whether
+that is *first* copies (placement/DirectStorage removes them) or *re-copies*
+(eviction/mip policy), `VICTORY_COPY_CLASS=1` logs, in the diagnostics build:
+first vs re-copy bytes and counts, plus how many destinations were copied once,
+2-9, 10-99, 100+ times.
+
+**Hair, offline.** `VICTORY_SHADER_SAVE=<dir>` writes every console shader and
+its translation; `crates/victory-shader/examples/translate` translates a
+directory offline; `scripts/zx-shader-diff.sh <dump> [<premerge worktree>]` feeds
+the same bytes to the pre-merge translator (worktree at `f06a4897^1`) and the
+merged one and lists the shaders whose output differs. That names the faulty
+lowering without a single run — reverting whole translator commits is dead
+(each revert made the driver's compiler hang on 28-47 compute pipelines).

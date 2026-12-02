@@ -1,7 +1,9 @@
 //! Diagnostics: where the submission copies of title memory go (which
 //! ranges, how often, of what memory) and what limits their rate, logged
 //! with the frame-rate line. `VICTORY_COPY_MODE=plain` copies without the
-//! mapped-page guard, `none` skips the copies (both for timing only).
+//! mapped-page guard, `none` skips the copies (both for timing only);
+//! `VICTORY_COPY_CLASS=1` splits the copies into host copies into their
+//! first bytes and re-copies, by destination (see [`copied_into`]).
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -422,6 +424,149 @@ pub(crate) fn range(src: usize, len: usize, us: u64, kind: u32) {
     e.0 += 1;
     e.1 += len as u64;
     e.2 += us;
+}
+
+/// Whether copies into host copies are counted by class
+/// (`VICTORY_COPY_CLASS=1`; off by default): of the bytes a frame sends from
+/// title memory into the copies of it, how much is a copy's *first* bytes
+/// (a host copy newly made, or made again after it was let go: only
+/// placement or DirectStorage would remove those) and how much is copying
+/// again bytes the copy already held (the eviction policy's re-copies); and
+/// whether the re-copies are a few host copies' (the mip cap, the eviction
+/// choice) or every copy's.
+fn class_on() -> bool {
+    crate::asked_for!("VICTORY_COPY_CLASS")
+}
+
+/// [`class_on`] as of the last present: the copy path reads this instead (an
+/// atomic load a copy), so the switch is read once a frame.
+static CLASS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The destinations of one frame counted apart: 16,384 of them (a frame
+/// copies some 7,500 ranges into a few thousand copies), an entry of a
+/// count and a name: some 400 KiB of table at most, however long the run.
+const CLASS_CAP: usize = 16 << 10;
+
+/// A destination copied `n` times in a frame, counted in which range of
+/// times: once, 2-9, 10-99, 100 and more.
+fn bucket(n: u32) -> usize {
+    match n {
+        1 => 0,
+        2..=9 => 1,
+        10..=99 => 2,
+        _ => 3,
+    }
+}
+
+/// What the copies into host copies did, for `VICTORY_COPY_CLASS=1`.
+#[derive(Default)]
+struct Class {
+    /// This frame, by destination: how many ranges went into it. A
+    /// destination is a host copy's own number (`Shadow::id`), which no other
+    /// copy has had and which a copy made again after one was let go does not
+    /// share (an address is no name for a copy).
+    frame: crate::host::ByCopy<u32>,
+    /// Ranges of destinations past [`CLASS_CAP`], since the last line.
+    over_ranges: u64,
+    /// Over the frames since the last line: destinations by how many times
+    /// their frame copied them ([`bucket`]), the destinations and the ranges.
+    buckets: [u64; 4],
+    destinations: u64,
+    ranges: u64,
+    /// Copies into a host copy that had no bytes yet, and their bytes; and
+    /// those into one that had some.
+    first: u64,
+    first_bytes: u64,
+    again: u64,
+    again_bytes: u64,
+}
+
+impl Class {
+    /// A copy of `bytes` of title memory went into the copy `id`: its first
+    /// (`first`) or a later one.
+    fn record(&mut self, id: u64, bytes: u64, first: bool) {
+        use std::collections::hash_map::Entry;
+        let key = id as usize;
+        let room = self.frame.len() < CLASS_CAP;
+        match self.frame.entry(key) {
+            Entry::Occupied(mut e) => *e.get_mut() += 1,
+            // (The count in the table is the key's presence.)
+            Entry::Vacant(e) if room => {
+                e.insert(1);
+            }
+            Entry::Vacant(_) => self.over_ranges += 1,
+        }
+        if first {
+            self.first += 1;
+            self.first_bytes += bytes;
+        } else {
+            self.again += 1;
+            self.again_bytes += bytes;
+        }
+    }
+
+    /// The frame in progress is counted: its destinations by how often it
+    /// copied them, and its ranges.
+    fn rotate(&mut self) {
+        self.destinations += self.frame.len() as u64;
+        for &n in self.frame.values() {
+            self.buckets[bucket(n)] += 1;
+            self.ranges += u64::from(n);
+        }
+        self.frame.clear();
+    }
+
+    /// The line, over `frames` frames; the tables' room is kept, the counts
+    /// are not.
+    fn line(&mut self, frames: f64) -> String {
+        // (A frame is counted at its present, so what is counted and the
+        // frames it is divided by are the same frames; the one in progress
+        // counts in the next line's first frame.)
+        // The destinations past the cap are counted as ranges alone.
+        let over = std::mem::take(&mut self.over_ranges);
+        self.ranges += over;
+        let frames = frames.max(1.0);
+        let per = |v: u64| v as f64 / frames;
+        let mb = |v: u64| v as f64 / 1e6 / frames;
+        let ranges_a_copy = self.ranges as f64 / self.destinations.max(1) as f64;
+        let past = if over > 0 {
+            format!(" ({over} ranges of destinations past the cap of {CLASS_CAP})")
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "copies into host copies by class per frame (VICTORY_COPY_CLASS=1): {:.1} MB in {:.0} first copies, \
+             {:.1} MB in {:.0} re-copies; destinations copied once {:.0}, 2-9 times {:.0}, 10-99 times {:.0}, \
+             100+ times {:.0}; {:.0} destinations, {:.1} ranges a copy",
+            mb(self.first_bytes),
+            per(self.first),
+            mb(self.again_bytes),
+            per(self.again),
+            per(self.buckets[0]),
+            per(self.buckets[1]),
+            per(self.buckets[2]),
+            per(self.buckets[3]),
+            per(self.destinations),
+            ranges_a_copy,
+        );
+        self.buckets = [0; 4];
+        (self.destinations, self.ranges, self.first, self.first_bytes, self.again, self.again_bytes) = (0, 0, 0, 0, 0, 0);
+        text + &past
+    }
+}
+
+static CLASS: Mutex<Option<Class>> = Mutex::new(None);
+
+/// `bytes` of title memory went into `shadow`'s host copy when a submission
+/// was prepared: `VICTORY_COPY_CLASS`'s first copy of it or a later one
+/// ([`Shadow::first_copy`](crate::shadow::Shadow::first_copy)).
+pub(crate) fn copied_into(shadow: &crate::shadow::Shadow, bytes: usize) {
+    if bytes == 0 || !CLASS_ON.load(Relaxed) {
+        return;
+    }
+    let first = shadow.first_copy();
+    let mut all = CLASS.lock().unwrap_or_else(|e| e.into_inner());
+    all.get_or_insert_with(Class::default).record(shadow.id(), bytes as u64, first);
 }
 
 /// Our own allocations alive now, by size of block (under 4 KiB, to 64 KiB,
@@ -1733,6 +1878,15 @@ pub(crate) fn present_begins() {
 /// A frame was presented.
 pub(crate) fn presented() {
     add(C::Frames, 1);
+    // The frame's copies into host copies go into their buckets by how often
+    // it copied each destination (`VICTORY_COPY_CLASS`).
+    let class = class_on();
+    CLASS_ON.store(class, Relaxed);
+    if class
+        && let Some(class) = CLASS.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        class.rotate();
+    }
     PRESENTED_AT.store(now_us(), Relaxed);
     RECORDED_SINCE.store(false, Relaxed);
     SUBMITTED_SINCE.store(false, Relaxed);
@@ -1797,6 +1951,19 @@ pub(crate) fn log(frames: f64) {
         mb(c[C::TexChanged as usize]),
         c[C::TexHot as usize],
     );
+    // Of the copies into host copies (the refreshes among the "title copies"
+    // above): how much of them is a copy's first bytes and how much copying
+    // again, and how many destinations a frame copies how often
+    // (VICTORY_COPY_CLASS=1). Each frame's destinations are counted by how
+    // often that frame copied them, so that a few churning copies show as a
+    // few in the last bucket.
+    if class_on() {
+        let text = {
+            let mut all = CLASS.lock().unwrap_or_else(|e| e.into_inner());
+            all.get_or_insert_with(Class::default).line(frames)
+        };
+        tracing::info!("{text}");
+    }
     tracing::info!(
         "recording per frame ({frames:.0} frames): {:.0} list calls {:.1} ms (all recording \
          threads); {:.1} ms waiting for pipelines; dynamic slots: {:.0} tables asked, {:.0} \
@@ -2115,6 +2282,96 @@ pub(crate) fn log(frames: f64) {
             bytes as f64 / 1e6 / frames,
             us as f64 / 1e3 / frames
         );
+    }
+}
+
+#[cfg(test)]
+mod class_tests {
+    use super::{Class, CLASS_CAP, bucket};
+
+    /// The four buckets' edges: once, 2-9 times, 10-99, 100 and more.
+    #[test]
+    fn buckets_are_counted_at_their_edges() {
+        assert_eq!(bucket(1), 0);
+        assert_eq!(bucket(2), 1);
+        assert_eq!(bucket(9), 1);
+        assert_eq!(bucket(10), 2);
+        assert_eq!(bucket(99), 2);
+        assert_eq!(bucket(100), 3);
+        assert_eq!(bucket(4000), 3);
+    }
+
+    /// A copy's first bytes and the ones copied again are summed apart, each
+    /// with its own count, and a destination is counted once however many
+    /// ranges went into it.
+    #[test]
+    fn first_copies_and_re_copies_are_summed_apart() {
+        let mut class = Class::default();
+        class.record(7, 4096, true);
+        class.record(7, 2048, false);
+        class.record(9, 1024, true);
+        class.rotate();
+        assert_eq!((class.first, class.first_bytes), (2, 5120));
+        assert_eq!((class.again, class.again_bytes), (1, 2048));
+        // Two destinations, one copied twice and one once, three ranges.
+        assert_eq!(class.destinations, 2);
+        assert_eq!(class.ranges, 3);
+        assert_eq!(class.buckets, [1, 1, 0, 0]);
+    }
+
+    /// Destinations bucket by one frame's own count: a destination copied
+    /// twelve times in one frame does not add to eleven in the next.
+    #[test]
+    fn a_frames_counts_start_afresh() {
+        let mut class = Class::default();
+        for _ in 0..12 {
+            class.record(3, 64, false);
+        }
+        class.rotate();
+        class.record(3, 64, false);
+        class.rotate();
+        assert_eq!(class.buckets, [1, 0, 1, 0]);
+        assert_eq!(class.destinations, 2);
+        assert_eq!(class.ranges, 13);
+    }
+
+    /// The line gives the figures per frame, counts no frame twice, and
+    /// leaves nothing counted behind it.
+    #[test]
+    fn the_line_gives_the_figures_per_frame() {
+        let mut class = Class::default();
+        class.record(1, 1_000_000, true);
+        class.record(2, 3_000_000, false);
+        class.record(2, 1_000_000, false);
+        // A frame is counted at its present, not by the line.
+        class.rotate();
+        let text = class.line(1.0);
+        assert_eq!(
+            text,
+            "copies into host copies by class per frame (VICTORY_COPY_CLASS=1): 1.0 MB in 1 first copies, \
+             4.0 MB in 2 re-copies; destinations copied once 1, 2-9 times 1, 10-99 times 0, 100+ times 0; \
+             2 destinations, 1.5 ranges a copy"
+        );
+        assert_eq!((class.first, class.again, class.destinations, class.ranges), (0, 0, 0, 0));
+        assert!(class.frame.is_empty());
+    }
+
+    /// Past the cap a destination is not counted apart: its ranges are, and
+    /// the line says how many went past it.
+    #[test]
+    fn destinations_past_the_cap_are_counted_as_ranges() {
+        let mut class = Class::default();
+        for id in 0..CLASS_CAP as u64 {
+            class.record(id, 64, false);
+        }
+        class.record(CLASS_CAP as u64, 64, false);
+        class.record(CLASS_CAP as u64 + 1, 64, false);
+        assert_eq!(class.frame.len(), CLASS_CAP);
+        assert_eq!(class.over_ranges, 2);
+        class.rotate();
+        assert_eq!(class.destinations, CLASS_CAP as u64);
+        assert_eq!(class.ranges, CLASS_CAP as u64);
+        assert!(class.line(1.0).ends_with("(2 ranges of destinations past the cap of 16384)"));
     }
 }
 

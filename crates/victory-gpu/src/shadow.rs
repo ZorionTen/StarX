@@ -117,6 +117,11 @@ pub(crate) struct Shadow {
     unsized_asks: AtomicU64,
     /// Whether shaders were ever declared to write it.
     written: std::sync::atomic::AtomicBool,
+    /// Whether a copy of title memory has gone into it at least once, set by
+    /// the copy path (`VICTORY_COPY_CLASS=1` counts the copies that are its
+    /// first): a copy newly made, or made again after it was let go, has none.
+    #[cfg(feature = "diagnostics")]
+    filled: std::sync::atomic::AtomicBool,
     /// A number no other copy has had. Its address is no name for a copy:
     /// one let go and another made may share it.
     id: u64,
@@ -5867,6 +5872,16 @@ impl Shadow {
         self.id
     }
 
+    /// Whether no copy of title memory has gone into it yet, marking that one
+    /// has: the first copy of the copy's own bytes, which only a host copy
+    /// newly made (or made again after it was let go) has
+    /// (`VICTORY_COPY_CLASS=1`; the copy path sets this, no address is
+    /// looked at).
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn first_copy(&self) -> bool {
+        !self.filled.swap(true, Ordering::Relaxed)
+    }
+
     /// Whether it is no copy but title memory in place (`crate::inplace`).
     pub(crate) fn in_place(&self) -> bool {
         self.place.is_some()
@@ -5989,6 +6004,8 @@ impl Shadow {
             asked: [AtomicU64::new(u64::MAX), AtomicU64::new(0)],
             unsized_asks: AtomicU64::new(0),
             written: Default::default(),
+            #[cfg(feature = "diagnostics")]
+            filled: Default::default(),
             id: {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 NEXT.fetch_add(1, Ordering::Relaxed)
