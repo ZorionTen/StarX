@@ -550,3 +550,27 @@ the same bytes to the pre-merge translator (worktree at `f06a4897^1`) and the
 merged one and lists the shaders whose output differs. That names the faulty
 lowering without a single run — reverting whole translator commits is dead
 (each revert made the driver's compiler hang on 28-47 compute pipelines).
+
+### The copy wall is re-copies, not first copies (run 20261202-132044)
+
+`VICTORY_COPY_CLASS=1`, diagnostics build, same fixed start:
+
+```
+2.0-4.7 MB in 3-6 first copies,  45-51 MB in 586-660 re-copies;
+destinations copied once 421-481, 2-9 times 71-80, 10-99 times 0, 100+ times 0;
+~500-560 destinations, 1.2 ranges a copy
+```
+
+So **~95% of the 28 ms copy cost is re-copying host copies that already
+exist**, and almost every destination is copied once or a few times a frame —
+not a handful of churners. Placement/DirectStorage would only remove the
+3-6 first copies (2-5 MB), so that is not the fix. The question becomes why
+45-51 MB is considered written every frame: the write tracking (write watch,
+`VICTORY_RANGE_MEMO`, the held-level bookkeeping) is the place to look, not
+the allocation policy.
+
+The same run dumped 3909 console shaders: 32 `InterpolateStrands`, 7
+`HairStrand` and 1 `VisHair` carry the strand-hair pipeline's names (see
+`docs/hair-shaders.txt`). 3681 of the 3909 differ between the pre-merge and
+merged translators, so a byte-level diff cannot point at the spikes; the
+comparison has to be at IR level on those 40.
