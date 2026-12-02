@@ -10,7 +10,7 @@ set -uo pipefail
 
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
 LOGS=${LOGS:-/mnt/c/Users/ZorionTen/AppData/Local/victory/logs}
-LAUNCHER="$GAME/0 - PLAY GTA6 (ZX).cmd"
+LAUNCHER="$GAME/ZZZ - play.cmd"
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 TASKKILL=/mnt/c/Windows/System32/taskkill.exe
 
