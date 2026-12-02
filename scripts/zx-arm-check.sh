@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Gate before every test run: the launcher, the binary, the switches, the saves.
+#
+# Written after four preventable test runs were spent on mistakes that this
+# script would have caught: a launch line left in after an edit (two launches in
+# one file), a switch the sweep stripped because it was not in KEPT, a "armed"
+# claim that was never written to the file, a candidate binary that kept
+# running after a run was reported as finished, and a save tree flattened by a
+# restore. Exit code 0 only when every check passes.
+set -uo pipefail
+
+GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
+REPO=${REPO:-/mnt/d/Projects/StarX}
+LAUNCHER=${LAUNCHER:-"$GAME/ZZZ - play.cmd"}
+VICTORY=${VICTORY_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/victory}
+TASKLIST=/mnt/c/Windows/System32/tasklist.exe
+fail=0
+bad() { printf '  FAIL %s\n' "$*"; fail=$((fail + 1)); }
+ok() { printf '  ok   %s\n' "$*"; }
+
+echo "== launcher: $LAUNCHER"
+[ -f "$LAUNCHER" ] || { echo "  FAIL missing"; exit 1; }
+
+# 1. Exactly one launch line, and it names a binary that exists.
+# A launch line starts with an image name; `taskkill /IM ZX.exe` names one too
+# but is a command, so the patterns are anchored to the leading token.
+mapfile -t launches < <(grep -nE '^[A-Za-z][A-Za-z0-9._-]*\.exe( .*)?$' "$LAUNCHER")
+if [ "${#launches[@]}" -eq 1 ]; then
+    ok "one launch line: ${launches[0]#*:}"
+else
+    bad "${#launches[@]} launch lines (a leftover one runs a second build afterwards):"
+    printf '       %s\n' "${launches[@]}"
+fi
+exe=$(printf '%s\n' "${launches[0]:-}" | sed 's/^[0-9]*://; s/ .*//')
+if [ -n "$exe" ] && [ -f "$GAME/$exe" ]; then
+    ok "binary $exe: $(stat -c%s "$GAME/$exe") bytes, $(stat -c%y "$GAME/$exe" | cut -c1-16)"
+else
+    bad "binary '${exe:-none}' is not in the game folder"
+fi
+# Provenance: a binary older than the newest source file is a stale build, and
+# a stale build is indistinguishable from a fresh one by size alone (this caught
+# a run where "deployed" printed and the copy had silently failed).
+newest_src=$(find "$REPO/apps" "$REPO/crates" -name '*.rs' -newer "$GAME/$exe" -print -quit 2>/dev/null)
+if [ -z "$newest_src" ]; then
+    ok "binary is newer than every source file"
+else
+    bad "binary is older than ${newest_src#"$REPO"/} - rebuild (the run would test old code)"
+fi
+
+diag=no
+case "$exe" in *diag*) diag=yes;; esac
+ok "build: $([ "$diag" = yes ] && echo 'diagnostics (slower: only splits matter)' || echo 'release (numbers comparable)')"
+
+# 2. Every set switch appears once, and every VICTORY_ set is in KEPT.
+dups=$(grep -oE '^set VICTORY_[A-Z0-9_]+=' "$LAUNCHER" | sort | uniq -d)
+[ -z "$dups" ] && ok "no switch set twice" || bad "set twice: $dups"
+# Only the KEPT list's own body counts. A name that is a SETTINGS key (a tuple
+# in the same file), a menu label or a line of a comment is not kept, and
+# grepping the whole file once said it was: the sweep still cleared the switch
+# and the launcher's value never ran.
+kept=$(sed -n '/^const KEPT:.*= &\[/,/^\];/p' "$REPO/apps/victory/src/play.rs")
+if [ -z "$kept" ]; then
+    bad "KEPT not found in $REPO/apps/victory/src/play.rs (the anchor is stale: fix the script)"
+fi
+missing=()
+while read -r name; do
+    grep -qE "^[[:space:]]*\"$name\"," <<<"$kept" || missing+=("$name")
+done < <(grep -oE '^set (VICTORY_[A-Z0-9_]+)=' "$LAUNCHER" | sed 's/^set //; s/=$//')
+if [ "${#missing[@]}" -eq 0 ] && [ -n "$kept" ]; then
+    ok "every switch set is in KEPT"
+else
+    bad "not in KEPT (the sweep strips these, the value never reaches the code): ${missing[*]:-none}"
+fi
+
+# 3. No build of ours left running - a leftover keeps the game up while a run
+#    is reported finished.
+running=$("$TASKLIST" /FO CSV 2>/dev/null | grep -icE '"(ZX|ZX-[a-z0-9-]+)\.exe"')
+[ "$running" -eq 0 ] && ok "nothing of ours is running" || bad "$running ZX* process(es) still running"
+
+# 4. The saves are the frozen tree, so the run starts at the same spot.
+if [ -d "$VICTORY/save-golden" ]; then
+    g=$(find "$VICTORY/save-golden" -type f | wc -l)
+    l=$(find "$VICTORY/data" -path '*saves*' -type f 2>/dev/null | wc -l)
+    ok "golden saves: $g files (live: $l, mirrored at launch)"
+    find "$VICTORY/save-golden" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | grep -q . ||
+        bad "golden has no slot directory: capture would restore a flattened tree"
+else
+    bad "no golden saves: every run starts wherever the last one ended"
+fi
+
+echo
+[ "$fail" -eq 0 ] && echo "ARMED: all checks passed" || echo "NOT ARMED: $fail check(s) failed"
+exit $((fail > 0))

@@ -13612,7 +13612,7 @@ fn split_line(frames: f64) {
          written, {:.0} askings refused); {:.0} questions about holes; view ranges: {:.0} answered by their \
          bits, {:.0} by the guards whole, {:.0} block by block; {:.0} blocks made read-only, {:.0} opened by ourselves; {:.1} ms \
          waiting for the guards, {:.1} ms changing protections; pages taken for the card: {:.1} MB compared, {:.1} MB of them \
-         as they were, {:.1} MB to go up in {:.0} runs (VICTORY_SEND_CHANGED)",
+         as they were, {:.1} MB to go up in {:.0} runs, {:.1} MB moved (VICTORY_SEND_CHANGED)",
         a[0],
         a[1] / 1024.0,
         a[11] / 1e6,
@@ -13630,6 +13630,7 @@ fn split_line(frames: f64) {
         s[1] / 1048576.0,
         s[2] / 1048576.0,
         s[3],
+        crate::copystat::peek(crate::copystat::C::MoveBytes) as f64 / 1048576.0 / frames,
     );
     tracing::info!(
         "the pass over the heap's views per frame: {:.1} ms looking at slots, {:.1} their copies' spans and refreshes, {:.1} textures; the \
@@ -14793,7 +14794,27 @@ fn flush_sift() -> bool {
 /// reports an unmapped page instead of faulting. Asking `VirtualQuery` first
 /// cost about 2 ms per copy in the title's big pools (it walks the page
 /// tables to the region's end), which made copies run at 100-200 MB/s.
+///
+/// `VICTORY_COPY_MODE=none` leaves the moving out here and keeps everything
+/// else, the write watch's askings and bookkeeping included
+/// (`copystat::moving`); the reads the diff makes to decide what to copy are
+/// not copies into a destination and go through [`copy_mapped_read`] instead.
 pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: bool) {
+    copy_mapped_impl(dst, src, len, title_dst, true);
+}
+
+/// [`copy_mapped`] for reading title memory into a buffer of ours to compare
+/// it (the diff that decides what to copy): `VICTORY_COPY_MODE=none` keeps
+/// it, as it keeps the deciding, and only the copies into destinations stop.
+pub(crate) fn copy_mapped_read(dst: *mut u8, src: *const u8, len: usize) {
+    copy_mapped_impl(dst, src, len, false, false);
+}
+
+/// [`copy_mapped`]'s copy of `len` bytes, and whether it is one that
+/// `VICTORY_COPY_MODE=none` may leave out (a copy into a destination) and
+/// counts in `MoveBytes` (`destination`).
+#[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+fn copy_mapped_impl(dst: *mut u8, src: *const u8, len: usize, title_dst: bool, destination: bool) {
     #[cfg(feature = "diagnostics")]
     match crate::copystat::mode() {
         1 => {
@@ -14801,7 +14822,6 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
             unsafe { std::ptr::copy(src, dst, len) };
             return;
         }
-        2 => return,
         _ => {}
     }
     if len == 0 {
@@ -14822,9 +14842,18 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     }
     if title_dst {
         // The kernel writes the destination: it must not be guarded, and it
-        // must be a mapping of the host's.
+        // must be a mapping of the host's. `none` keeps these: they are what
+        // decides and what the watch is told, not the moving.
         crate::watch::materialize(dst as usize, len);
         crate::watch::writing(dst as usize, len);
+    }
+    #[cfg(feature = "diagnostics")]
+    if destination {
+        // `VICTORY_COPY_MODE=none`: everything above ran, the bytes stay.
+        if !crate::copystat::moving() {
+            return;
+        }
+        crate::copystat::add(crate::copystat::C::MoveBytes, len as u64);
     }
     #[cfg(feature = "diagnostics")]
     let moved = std::time::Instant::now();

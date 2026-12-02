@@ -1,7 +1,21 @@
 //! Diagnostics: where the submission copies of title memory go (which
 //! ranges, how often, of what memory) and what limits their rate, logged
-//! with the frame-rate line. `VICTORY_COPY_MODE=plain` copies without the
-//! mapped-page guard, `none` skips the copies (both for timing only);
+//! with the frame-rate line.
+//!
+//! `VICTORY_COPY_MODE` (diagnostics builds, timing only) says what a copy
+//! does:
+//!
+//! - unset (or any other value): the guarded, kernel-aware copy of the
+//!   dwords that differ (`shadow::send_changed`), page by page;
+//! - `plain`: the whole range with `ptr::copy`, no mapped-page guard, and
+//!   no diff - what the copies cost with the deciding taken out;
+//! - `none`: everything a normal copy does but the moving of the bytes. The
+//!   diff and the runs it finds, the write watch's askings and bookkeeping
+//!   (`watch::materialize`, `watch::writing`), the refreshes' checks and
+//!   every counter run as they do without it, and no byte is moved into or
+//!   out of the destination ([`moving`]) - what the copies cost with only
+//!   the moving taken out.
+//!
 //! `VICTORY_COPY_CLASS=1` splits the copies into host copies into their
 //! first bytes and re-copies, by destination (see [`copied_into`]).
 
@@ -185,6 +199,9 @@ pub(crate) enum C {
     UavOnResources,
     UavFolded,
     UavQuiet,
+    /// Bytes moved into copies since the last line: 0 under
+    /// `VICTORY_COPY_MODE=none`, which keeps the deciding ([`moving`]).
+    MoveBytes,
 }
 // (Raised from 80 when the PR wave took the counters past it.)
 const COUNTERS: usize = 128;
@@ -230,7 +247,8 @@ fn taken(i: usize) -> u64 {
     COUNT.iter().map(|b| b.0[i].swap(0, Relaxed)).sum()
 }
 
-/// How copies run: 0 guarded (as always), 1 plain, 2 not at all.
+/// How copies run (`VICTORY_COPY_MODE`): 0 guarded (as always), 1 plain
+/// (the whole range with `ptr::copy`, no diff), 2 the deciding only ([`moving`]).
 pub(crate) fn mode() -> u8 {
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("VICTORY_COPY_MODE").as_deref() {
@@ -238,6 +256,14 @@ pub(crate) fn mode() -> u8 {
         Ok("none") => 2,
         _ => 0,
     })
+}
+
+/// Whether copies move the bytes of title memory into their destinations.
+/// `VICTORY_COPY_MODE=none` keeps the deciding - the diff and the runs it
+/// finds, the write watch's askings and bookkeeping - and moves none of the
+/// bytes, so a run splits the copies' time into the moving and the deciding.
+pub(crate) fn moving() -> bool {
+    mode() != 2
 }
 
 /// Per source range (start, length): copies, bytes, microseconds, memory type.

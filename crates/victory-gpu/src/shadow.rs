@@ -4607,15 +4607,38 @@ fn wc_mapped_for(size: u64) -> Option<(ID3D12Resource, *mut u8)> {
 /// What it cannot know: that the title wrote a value over the same value.
 /// Where a shader wrote in between, through a view nobody declared, the
 /// shader's stays.
+///
+/// `VICTORY_COPY_MODE=none` (diagnostics builds) keeps this on and leaves
+/// only the move out: what the deciding costs, without it.
 fn send_changed() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         #[cfg(feature = "diagnostics")]
-        if crate::copystat::mode() != 0 {
-            return false;
+        match crate::copystat::mode() {
+            // `plain` copies whole ranges, without the diff.
+            1 => return false,
+            // `none` is the diff without the move: the dwords that differ are
+            // found, counted and marked as a normal run does, and not sent.
+            2 => return true,
+            _ => {}
         }
         std::env::var_os("VICTORY_SEND_CHANGED").is_some_and(|v| v != "0")
     })
+}
+
+/// Whether copies move the bytes of title memory into their destinations
+/// (`copystat::moving`; `VICTORY_COPY_MODE=none` keeps the deciding and
+/// leaves the moving out, diagnostics builds only: outside them copies always
+/// move).
+fn moving() -> bool {
+    #[cfg(feature = "diagnostics")]
+    {
+        crate::copystat::moving()
+    }
+    #[cfg(not(feature = "diagnostics"))]
+    {
+        true
+    }
 }
 
 /// Since the last frame-rate line, of pages taken into copies in the
@@ -4724,15 +4747,22 @@ unsafe fn word_runs_avx2(title: &[u8], held: &[u8]) -> Vec<(usize, usize)> {
 /// writes each differing 32-byte AVX2 chunk into `held` during the compare
 /// pass itself, avoiding a second pass and tens of thousands of tiny
 /// `copy_from_slice` calls per frame.
-fn word_runs_and_update(at: usize, title: &[u8], held: &mut [u8]) -> Vec<(usize, usize)> {
+///
+/// `moving` says whether the runs found are also written into `held` (the
+/// copy's CPU side) or only found: `VICTORY_COPY_MODE=none` keeps the
+/// comparison and leaves the move out, so the two are one pass with a flag
+/// rather than two comparisons.
+fn word_runs_and_update(at: usize, title: &[u8], held: &mut [u8], moving: bool) -> Vec<(usize, usize)> {
     #[cfg(target_arch = "x86_64")]
     if at.is_multiple_of(4) && title.len().is_multiple_of(4) && title.len() == held.len() && std::arch::is_x86_feature_detected!("avx2") {
         // SAFETY: the processor has AVX2, and the lengths are the same.
-        return unsafe { word_runs_and_update_avx2(title, held) };
+        return unsafe { word_runs_and_update_avx2(title, held, moving) };
     }
     let runs = dword_runs(at, title, held, 0);
-    for &(a, len) in &runs {
-        held[a..a + len].copy_from_slice(&title[a..a + len]);
+    if moving {
+        for &(a, len) in &runs {
+            held[a..a + len].copy_from_slice(&title[a..a + len]);
+        }
     }
     runs
 }
@@ -4741,7 +4771,7 @@ fn word_runs_and_update(at: usize, title: &[u8], held: &mut [u8]) -> Vec<(usize,
 /// AVX2, and two slices of one length, whole words.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn word_runs_and_update_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize, usize)> {
+unsafe fn word_runs_and_update_avx2(title: &[u8], held: &mut [u8], moving: bool) -> Vec<(usize, usize)> {
     use std::arch::x86_64::*;
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut push = |from: usize, len: usize| match runs.last_mut() {
@@ -4767,8 +4797,11 @@ unsafe fn word_runs_and_update_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize
                 let m = !_mm256_movemask_ps(_mm256_castsi256_ps(same)) as u8;
                 if m != 0 {
                     // Matching dwords in `tv` equal `hv`, so storing all 32
-                    // bytes updates only the differing dwords in one instruction.
-                    _mm256_storeu_si256(hp, tv);
+                    // bytes updates only the differing dwords in one
+                    // instruction (`moving`: the move, not the deciding).
+                    if moving {
+                        _mm256_storeu_si256(hp, tv);
+                    }
                 }
                 m
             };
@@ -4787,7 +4820,9 @@ unsafe fn word_runs_and_update_avx2(title: &[u8], held: &mut [u8]) -> Vec<(usize
     }
     while i + 4 <= n {
         if title[i..i + 4] != held[i..i + 4] {
-            held[i..i + 4].copy_from_slice(&title[i..i + 4]);
+            if moving {
+                held[i..i + 4].copy_from_slice(&title[i..i + 4]);
+            }
             push(i, 4);
         }
         i += 4;
@@ -5092,9 +5127,15 @@ mod merge_tests {
         let check = |at: usize, title: &[u8], was: &[u8], tag: &str| {
             let expected_runs = word_runs(at, title, was);
             let mut held = was.to_vec();
-            let got_runs = super::word_runs_and_update(at, title, &mut held);
+            let got_runs = super::word_runs_and_update(at, title, &mut held, true);
             assert_eq!(got_runs, expected_runs, "runs mismatch ({tag})");
             assert_eq!(held, title, "updated bytes mismatch ({tag})");
+            // Without the move (VICTORY_COPY_MODE=none): the same runs, and
+            // the bytes as they were.
+            let mut held = was.to_vec();
+            let found = super::word_runs_and_update(at, title, &mut held, false);
+            assert_eq!(found, expected_runs, "runs mismatch without the move ({tag})");
+            assert_eq!(held, was, "bytes moved without the move ({tag})");
         };
         for round in 0..200 {
             let n = 4 * (random() as usize % 512);
@@ -7601,7 +7642,7 @@ impl Shadow {
                 }
                 title.resize(to - from, 0);
                 // (Pages that are not there read as zeros.)
-                crate::host::copy_mapped(title.as_mut_ptr(), from as *const u8, to - from, false);
+                crate::host::copy_mapped_read(title.as_mut_ptr(), from as *const u8, to - from);
                 let mut at = from;
                 while at < to {
                     let next = ((at / KERNEL_PAGE + 1) * KERNEL_PAGE).min(to);
@@ -7614,7 +7655,9 @@ impl Shadow {
                         echo_same += (next - at) as u64;
                     } else {
                         echo_diff += (next - at) as u64;
-                        held.copy_from_slice(title);
+                        if moving() {
+                            held.copy_from_slice(title);
+                        }
                         let (lo, hi) = (at - start, next - start);
                         match dirty_runs.last_mut() {
                             Some((_, end)) if *end == lo => *end = hi,
@@ -7640,6 +7683,11 @@ impl Shadow {
 
     /// Copies title memory `[from, to)` (inside the buffer) into the copy;
     /// `known`: the copy held it before ([`send_changed`]).
+    ///
+    /// `VICTORY_COPY_MODE=none` keeps all of it - the page's read from title
+    /// memory, the diff against the copy and the runs found, the counters,
+    /// the marks of what changed - and leaves only the writing of the bytes
+    /// into the copy's CPU side out (`copystat::moving`).
     fn take(&self, from: usize, to: usize, known: bool) -> usize {
         thread_local! {
             /// A page of title memory, as read.
@@ -7651,9 +7699,12 @@ impl Shadow {
             }
             return self.copy(from, to);
         };
+        let moves = moving();
         let whole = !known && card.before.get().is_none();
         let start = self.start as usize;
-        let upcheck = crate::host::upcheck::on();
+        // (The check compares the copy with what was written to the card: with
+        // the bytes left in place there is nothing to compare.)
+        let upcheck = moves && crate::host::upcheck::on();
         let (mut send_total, mut send_unchanged, mut send_bytes, mut send_runs) = (0u64, 0u64, 0u64, 0u64);
         let mut all_runs: Vec<(usize, usize)> = Vec::new();
         TITLE.with_borrow_mut(|title| {
@@ -7663,7 +7714,7 @@ impl Shadow {
                 let n = (PAGE - at % PAGE).min(to - at);
                 let title = &mut title[..n];
                 // (Pages that are not there read as zeros.)
-                crate::host::copy_mapped(title.as_mut_ptr(), at as *const u8, n, false);
+                crate::host::copy_mapped_read(title.as_mut_ptr(), at as *const u8, n);
                 // SAFETY: inside the mapping of the copy's CPU side, which
                 // nothing else reads or writes there (the card copies from
                 // it): no shader's range holds it, and the parts of a
@@ -7671,11 +7722,13 @@ impl Shadow {
                 let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), n) };
                 let was = upcheck.then(|| held.to_vec());
                 if whole {
-                    held.copy_from_slice(title);
+                    if moves {
+                        held.copy_from_slice(title);
+                    }
                     send_bytes += n as u64;
                     send_runs += 1;
                 } else {
-                    let runs = word_runs_and_update(at, title, held);
+                    let runs = word_runs_and_update(at, title, held, moves);
                     if runs.is_empty() {
                         send_unchanged += n as u64;
                     } else {
@@ -7713,16 +7766,25 @@ impl Shadow {
         if send_runs != 0 {
             SEND[3].fetch_add(send_runs, Ordering::Relaxed);
         }
+        #[cfg(feature = "diagnostics")]
+        if moves && send_bytes != 0 {
+            // The bytes into the copy's CPU side: under `none` they stay.
+            crate::copystat::add(crate::copystat::C::MoveBytes, send_bytes);
+        }
         to - from
     }
 
     /// Copies title memory `[from, to)`, cut to the buffer, into the copy.
+    /// `VICTORY_COPY_MODE=none` keeps the marks of what changed and leaves
+    /// the bytes where they are (`copystat::moving`).
     fn copy(&self, from: usize, to: usize) -> usize {
         let (start, end) = (self.start as usize, (self.start + self.len) as usize);
         let (from, to) = (from.max(start), to.min(end));
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
-        if self.card.is_some() && from < to && crate::host::upcheck::on() {
+        // (The check compares the copy with what was written to the card: with
+        // the bytes left in place there is nothing to compare.)
+        if self.card.is_some() && from < to && moving() && crate::host::upcheck::on() {
             for_pieces_of(from - start, to - start, |a, b| {
                 let was = self.card_held(a, b - a);
                 // SAFETY: inside the mapping, as above.
