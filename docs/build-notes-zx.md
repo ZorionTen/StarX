@@ -598,14 +598,53 @@ and across the **40 strand-hair shaders** (`docs/hair-shaders.txt`: 33 compute,
   40  DXIL            (no signature and no PSV0 change at all)
 ```
 
-So the merge did not change what the renderer sees for hair — no output
-signature, no interpolation modes, no PSV flags, no bindings — only the
-instructions the translator emits. That rules out the whole "wrong binding /
-wrong state / wrong coverage flag" family and narrows the spikes to instruction
-selection inside the strand programs.
+So the merge did not change the shader's **signatures, interpolation modes, PSV
+thread-group dims or PSV runtime flags** for hair. It says nothing yet about
+resource bindings that live as metadata *inside* the `DXIL` bitcode
+(`!dx.resources`/`createHandle`, which a reflection-less SM6 container keeps out
+of `PSV0` — the reviewer caught that overclaim), nor about host-side pipeline
+state in `pipeline/host.rs`. The honest statement: the artefact is not a
+signature/PSV problem, and the remaining candidates are (a) binding metadata in
+the bitcode, (b) instruction selection, (c) something outside the shader.
+
+Next, offline, before any IR text diff: compare the `dx.resources`/`createHandle`
+metadata of the two `DXIL` blobs for one strand shader (e.g. `VisHair`,
+`b6df66af105d8b2d`) — if that is identical too, instruction selection is earned.
 
 Next, offline: disassemble the two DXIL of one strand shader (e.g. the `VisHair`
 compute `b6df66af105d8b2d`) and diff the IR. `llvm-dis` from
 `rustup component add llvm-tools-preview` reads LLVM bitcode; if it refuses the
 DXIL container, the fallback is a small IR text dump inside `victory-shader`
 (both trees carry the same example, `crates/victory-shader/examples/translate`).
+
+### The strand shaders, disassembled (offline)
+
+`scripts/zx-ir-diff.sh <stem>` turns the two translations of one shader into LLVM
+IR with `dxc -dumpbin` (Windows SDK, 10.0.26100.0) and compares an opcode
+histogram, because the raw IR diff is drowned in label renumbering.
+
+First results, all three strand programs sampled:
+
+| shader | what changed |
+|---|---|
+| `b6df66af105d8b2d.compute` (VisHair) | `and` +11, `bitcast` −19, `br` −10 |
+| `1df91ec81a678fd0.vertex` (HairStrand) | `and` +22, `bitcast` −14 |
+| `006d583a371f22ec.compute` (InterpolateStrands) | `and` +102, `fsub` −7, `xor` +7 |
+
+No `dx.op` is added or lost — the merge did not change which resources or
+intrinsics the hair programs use, only how their arithmetic is written. The
+added instructions in the vertex shader are dominated by masks:
+
+```
+24 ×  and i32 %n, -4        (align an address down to 4 bytes)
+ 9 ×  and i32 %n, 255       (a byte out of a packed word)
+ 3 ×  and i32 %n, 65535,  13 × lshr 16, 9 × shl 16
+```
+
+The `and …, -4` family is the shape of upstream `844200e9` ("dword scalar and
+buffer accesses drop the two low address bits, as the console does"). Reverting
+that commit hung 47 compute pipelines, so a blunt revert is out — but the
+question is now narrow and answerable offline: which buffer/offset do those
+masks apply to in the HairStrand vertex program, and does the console apply them
+there too? A mask on something byte-granular is exactly how strands get pulled
+to the wrong vertex.
