@@ -1,0 +1,48 @@
+# Strand-hair shaders of this build, by the names embedded in their console bytes.
+# From VICTORY_SHADER_SAVE dumps of run 20261202-132044; see docs/build-notes-zx.md.
+
+## InterpolateStrands
+006d583a371f22ec.compute
+010a50ce68d02c16.compute
+098fc28e44347a00.compute
+1547305c505a7559.compute
+21d27f785da6d2b1.compute
+25c5ee5063e1a41f.compute
+269b802f878c24e1.compute
+2a3522dae6b66c17.compute
+444715459ad11d5c.compute
+44bb2d65d51ba5d1.compute
+45b8c316ec2f3e8c.compute
+4814890b920fe12e.compute
+4e425adf8edeb96f.compute
+5b6eed17c131f881.compute
+688acec013d202f3.compute
+76ebccca0fd3851e.compute
+77a7af30c430cd16.compute
+8080af82aaac33df.compute
+9216e90f97b19283.compute
+9aa3629668b8e7ab.compute
+9aa4a785e0800cda.compute
+a3e722830cfa55fe.compute
+a68c4b8fc7bc4b5c.compute
+ac4c69f7c2aaa95a.compute
+ae83305f523f4b1b.compute
+b3e7781d53ff8326.compute
+b5e3137b54ba16c4.compute
+beee29e2da2b1461.compute
+cb31a20c7aeafb86.compute
+ee26678cdf63cf32.compute
+f5f5e06abea6e83a.compute
+f7c4f227a2a4c4b2.compute
+
+## HairStrand
+0ce887704e52e51d.pixel
+1df91ec81a678fd0.vertex
+2d0cace65bc05bb2.pixel
+43cfb5b69105e332.vertex
+643101624bd14159.vertex
+e38865315b050ed9.vertex
+f9f378aa4d487320.vertex
+
+## VisHair
+b6df66af105d8b2d.compute
