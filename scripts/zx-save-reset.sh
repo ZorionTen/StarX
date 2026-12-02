@@ -25,6 +25,13 @@ GOLDEN="$VICTORY/save-golden"
 case "${1:-}" in
 capture)
     [ -d "$SAVES" ] || { echo "zx-save: no saves at $SAVES" >&2; exit 1; }
+    # The tree is saves/<slot>/<player>/{assets}/v<N>. A capture without a slot
+    # directory is a flattened tree: restoring it is what made the game report
+    # no saved games once, so refuse it rather than freeze a broken state.
+    if ! find "$SAVES" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | grep -q .; then
+        echo "zx-save: no slot directory under $SAVES - refusing to capture a flattened tree" >&2
+        exit 1
+    fi
     rm -rf "$GOLDEN"
     mkdir -p "$GOLDEN"
     rsync -a --delete "$SAVES/" "$GOLDEN/"
