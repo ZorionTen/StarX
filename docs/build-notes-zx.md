@@ -631,8 +631,12 @@ First results, all three strand programs sampled:
 | `1df91ec81a678fd0.vertex` (HairStrand) | `and` +22, `bitcast` −14 |
 | `006d583a371f22ec.compute` (InterpolateStrands) | `and` +102, `fsub` −7, `xor` +7 |
 
-No `dx.op` is added or lost — the merge did not change which resources or
-intrinsics the hair programs use, only how their arithmetic is written. The
+No `dx.op` is added or lost. Spot-checking the handle-producing chains behind
+the three largest deltas shows the same resource in both builds (same heap
+index, same `ResourceProperties`), so for those sites the merge changed only how
+the arithmetic leading into the load is written — not which buffer is read. (The
+histogram alone could not prove that: it counts calls by name, so a changed heap
+index literal would be invisible.) The
 added instructions in the vertex shader are dominated by masks:
 
 ```

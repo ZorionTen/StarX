@@ -11,7 +11,7 @@
 #
 # Inputs are the `.offline.dxil` files `crates/victory-shader/examples/translate`
 # writes (see scripts/zx-shader-diff.sh). dxc comes from the Windows SDK.
-set -uo pipefail
+set -euo pipefail
 
 STEM=${1:?usage: zx-ir-diff.sh <stem.with.stage> [pre-dir] [main-dir]}
 PRE=${2:-/tmp/opencode/zx/shaderdiff.goLAoS/pre}
@@ -24,12 +24,15 @@ for f in "$PRE/$STEM.offline.dxil" "$MAIN/$STEM.offline.dxil"; do
     [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }
 done
 mkdir -p "$OUT"
-cp "$PRE/$STEM.offline.dxil" "$OUT/pre.dxil"
-cp "$MAIN/$STEM.offline.dxil" "$OUT/main.dxil"
+# Named per stem and forced: a shared pre.dxil/main.dxil let a stale file from
+# an earlier shader be disassembled as if it were this one (reviewer caught it).
+cp -f "$PRE/$STEM.offline.dxil" "$OUT/$STEM.pre.src.dxil"
+cp -f "$MAIN/$STEM.offline.dxil" "$OUT/$STEM.main.src.dxil"
 
-win() { printf 'C:\\Users\\ZorionTen\\AppData\\Local\\victory\\ir\\%s' "$1"; }
-"$DXC" -dumpbin "$(win pre.dxil)" > "$OUT/$STEM.pre.ll" 2>&1 || { echo "dxc failed on pre" >&2; exit 1; }
-"$DXC" -dumpbin "$(win main.dxil)" > "$OUT/$STEM.main.ll" 2>&1 || { echo "dxc failed on main" >&2; exit 1; }
+# dxc needs a Windows path; derive it from where the copies actually went.
+win() { wslpath -w "$1"; }
+"$DXC" -dumpbin "$(win "$OUT/$STEM.pre.src.dxil")" > "$OUT/$STEM.pre.ll" 2>&1 || { echo "dxc failed on pre" >&2; exit 1; }
+"$DXC" -dumpbin "$(win "$OUT/$STEM.main.src.dxil")" > "$OUT/$STEM.main.ll" 2>&1 || { echo "dxc failed on main" >&2; exit 1; }
 
 python3 - "$OUT/$STEM.pre.ll" "$OUT/$STEM.main.ll" "$STEM" <<'PY'
 import collections, re, sys
