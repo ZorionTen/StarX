@@ -14,7 +14,9 @@ LAUNCHER="$GAME/ZZZ - play.cmd"
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 TASKKILL=/mnt/c/Windows/System32/taskkill.exe
 
-pids() { "$TASKLIST" /FO CSV 2>/dev/null | grep -i '"ZX.exe"' | cut -d'"' -f4; }
+# Any of our binaries: the candidates (ZX-cand-*.exe) and the pre-merge build are
+# different image names, and a leftover one is still a leftover.
+pids() { "$TASKLIST" /FO CSV 2>/dev/null | grep -iE '"(ZX|ZX-[a-z-]+)\.exe"' | cut -d'"' -f4; }
 
 case "${1:-}" in
 kill)
