@@ -3907,6 +3907,86 @@ pub(crate) static MEMO_SAVED: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 /// bytes a landing was noted in that were the title's too.
 pub(crate) static ECHO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
+/// Since the last frame-rate line, where the copies' time went (`PREPARING`[0]
+/// in `host`, the copies' microseconds), in nanoseconds: the write watch asked
+/// from the refresh itself (`watch::writes`), the one asking the front makes in
+/// advance of the copies running on several threads (`watch::ask_ahead`, one
+/// thread's time and not a sum), the walk of a range's 64 KiB pages and the
+/// dword diff that finds what changed, and the move of the bytes into the host
+/// copy. What none of them times - the copy's lock waited for, the spans' sift,
+/// the threads' dispatch - is the frame-rate line's "other".
+#[cfg(feature = "diagnostics")]
+pub(crate) static COPY_SPLIT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// [`COPY_SPLIT`]'s regions: the asking of an update, the front's asking made
+/// in advance, the walk, and the move.
+#[cfg(feature = "diagnostics")]
+pub(crate) const ASKING: usize = 0;
+#[cfg(feature = "diagnostics")]
+pub(crate) const ASKING_AHEAD: usize = 1;
+#[cfg(feature = "diagnostics")]
+pub(crate) const WALKING: usize = 2;
+#[cfg(feature = "diagnostics")]
+pub(crate) const MOVING: usize = 3;
+
+/// Diagnostics: adds the nanoseconds since `started` to [`COPY_SPLIT`]`[which]`.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn split(which: usize, started: std::time::Instant) {
+    COPY_SPLIT[which].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+}
+
+/// Diagnostics: [`COPY_SPLIT`] as it stands, before a batch of copies that may
+/// run on several threads makes it jump ([`split_scale`]).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn split_mark() -> [u64; 4] {
+    std::array::from_fn(|i| COPY_SPLIT[i].load(Ordering::Relaxed))
+}
+
+/// Diagnostics: scales what [`COPY_SPLIT`] gained since `mark` to `wall_us`,
+/// the wall time of the batch of copies it was gained in (which is what the
+/// frame-rate line's copies figure counts), from `threads_us`, the copies'
+/// time summed over the threads that did them: the parts then add up to no
+/// more than the batch's wall time, as `PREPARING`[0] itself is replaced by it.
+/// The asking made in advance ([`ASKING_AHEAD`]) is one thread's time, already
+/// wall, and is left as it is.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn split_scale(mark: &[u64; 4], threads_us: u64, wall_us: u64) {
+    if threads_us == 0 {
+        return;
+    }
+    for i in 0..COPY_SPLIT.len() {
+        if i == ASKING_AHEAD {
+            continue;
+        }
+        let was = COPY_SPLIT[i].load(Ordering::Relaxed).saturating_sub(mark[i]);
+        let scaled = (was as u128 * wall_us as u128 / threads_us as u128) as u64;
+        if scaled >= was {
+            COPY_SPLIT[i].fetch_add(scaled - was, Ordering::Relaxed);
+        } else {
+            COPY_SPLIT[i].fetch_sub(was - scaled, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Diagnostics: the frame-rate line's account of where its copies figure went,
+/// after that figure: `total_ms` is the figure and `frames` the frames it is
+/// per. The counters are threads' sums (see [`split_scale`]); what is left is
+/// the copy's lock, the spans' sift and the threads' dispatch.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn copy_split_line(total_ms: f64, frames: f64) -> String {
+    let [asked, ahead, walked, moved] =
+        std::array::from_fn(|i| COPY_SPLIT[i].swap(0, Ordering::Relaxed) as f64 / 1e6 / frames);
+    let asking = asked + ahead;
+    if total_ms <= 0.0 && asking + walked + moved == 0.0 {
+        return String::new();
+    }
+    let other = (total_ms - asking - walked - moved).max(0.0);
+    format!(
+        " (copies: {asking:.1} ms asking the watch, {walked:.1} walking, {moved:.1} moving, {other:.1} \
+         other: the copy's lock, the spans' sift and the threads' dispatch)"
+    )
+}
+
 /// Memory classes of title memory by the protection the title asked for
 /// (GDK `XMemVirtualAlloc`, graphics memory overview): who may read what
 /// the GPU writes there, on the console.
@@ -7287,7 +7367,12 @@ impl Shadow {
         }
         let span_from = gaps[0].0;
         let span_to = gaps[gaps.len() - 1].1;
-        let Some((now, written)) = crate::watch::writes(span_from, span_to, true) else {
+        #[cfg(feature = "diagnostics")]
+        let asked = std::time::Instant::now();
+        let asked_writes = crate::watch::writes(span_from, span_to, true);
+        #[cfg(feature = "diagnostics")]
+        split(ASKING, asked);
+        let Some((now, written)) = asked_writes else {
             return gaps.iter().map(|&(a, b)| self.update_free(a, b)).sum();
         };
         let guarded = crate::watch::guarded(span_from, span_to) || self.watched.load(Ordering::Relaxed) == GUARDED;
@@ -7315,7 +7400,12 @@ impl Shadow {
     fn update_free(&self, from: usize, to: usize) -> usize {
         let prev = self.watched.load(Ordering::Relaxed);
         if prev != NOT_WATCHED {
-            if let Some((now, written)) = crate::watch::writes(from, to, true) {
+            #[cfg(feature = "diagnostics")]
+            let asked = std::time::Instant::now();
+            let asked_writes = crate::watch::writes(from, to, true);
+            #[cfg(feature = "diagnostics")]
+            split(ASKING, asked);
+            if let Some((now, written)) = asked_writes {
                 // (A range whose blocks rest after a write has no guard now.)
                 let next = if prev == GUARDED || crate::watch::guarded(from, to) { GUARDED } else { 1 };
                 if next != prev {
@@ -7445,6 +7535,10 @@ impl Shadow {
     fn copy_stale(&self, from: usize, to: usize, now: u64, written: &[(usize, u64)]) -> usize {
         let base = self.start as usize / PAGE;
         let _lock = self.copy_lock.lock().unwrap_or_else(|e| e.into_inner());
+        // (The walk starts after the lock: what the lock waited for is not the
+        // walk's time, and the frame-rate line's "other" keeps it.)
+        #[cfg(feature = "diagnostics")]
+        let walked = std::time::Instant::now();
         let mut writes = written.iter().peekable();
         // Pages the range holds in part are never noted in `copied`, and
         // were copied again at every refresh of the range, written or not:
@@ -7511,6 +7605,8 @@ impl Shadow {
         if let Some((first, known)) = run {
             runs.push(((first * PAGE).max(from), ((last + 1) * PAGE).min(to), known));
         }
+        #[cfg(feature = "diagnostics")]
+        split(WALKING, walked);
         let bytes = if runs.is_empty() {
             0
         } else {
@@ -7642,7 +7738,11 @@ impl Shadow {
                 }
                 title.resize(to - from, 0);
                 // (Pages that are not there read as zeros.)
+                #[cfg(feature = "diagnostics")]
+                let read = std::time::Instant::now();
                 crate::host::copy_mapped_read(title.as_mut_ptr(), from as *const u8, to - from);
+                #[cfg(feature = "diagnostics")]
+                split(WALKING, read);
                 let mut at = from;
                 while at < to {
                     let next = ((at / KERNEL_PAGE + 1) * KERNEL_PAGE).min(to);
@@ -7651,12 +7751,21 @@ impl Shadow {
                     // nothing else reads or writes there: no shader's range
                     // holds it, and the parts of a refresh lie apart.
                     let held = unsafe { std::slice::from_raw_parts_mut(self.data.add(at - start), next - at) };
-                    if title == held {
+                    #[cfg(feature = "diagnostics")]
+                    let compared = std::time::Instant::now();
+                    let differs = title != held;
+                    #[cfg(feature = "diagnostics")]
+                    split(WALKING, compared);
+                    if !differs {
                         echo_same += (next - at) as u64;
                     } else {
                         echo_diff += (next - at) as u64;
                         if moving() {
+                            #[cfg(feature = "diagnostics")]
+                            let moved = std::time::Instant::now();
                             held.copy_from_slice(title);
+                            #[cfg(feature = "diagnostics")]
+                            split(MOVING, moved);
                         }
                         let (lo, hi) = (at - start, next - start);
                         match dirty_runs.last_mut() {
@@ -7711,6 +7820,11 @@ impl Shadow {
             title.resize(PAGE, 0);
             let mut at = from;
             while at < to {
+                // (A page is one region: read from title memory, then - a whole
+                // copy of it, into the host copy - moved, or else compared and
+                // its differing dwords stored as they are found, walked.)
+                #[cfg(feature = "diagnostics")]
+                let page = std::time::Instant::now();
                 let n = (PAGE - at % PAGE).min(to - at);
                 let title = &mut title[..n];
                 // (Pages that are not there read as zeros.)
@@ -7743,6 +7857,8 @@ impl Shadow {
                 if let Some(was) = was {
                     crate::host::upcheck::note(self.id, at - start, &was, held);
                 }
+                #[cfg(feature = "diagnostics")]
+                split(if whole { MOVING } else { WALKING }, page);
                 send_total += n as u64;
                 at += n;
             }
@@ -7784,6 +7900,8 @@ impl Shadow {
         let at = unsafe { self.data.add(from - start) };
         // (The check compares the copy with what was written to the card: with
         // the bytes left in place there is nothing to compare.)
+        #[cfg(feature = "diagnostics")]
+        let moved = std::time::Instant::now();
         if self.card.is_some() && from < to && moving() && crate::host::upcheck::on() {
             for_pieces_of(from - start, to - start, |a, b| {
                 let was = self.card_held(a, b - a);
@@ -7794,6 +7912,8 @@ impl Shadow {
         } else {
             crate::host::copy_mapped(at, from as *const u8, to - from, false);
         }
+        #[cfg(feature = "diagnostics")]
+        split(MOVING, moved);
         // After the bytes are in: a snapshot taken meanwhile is not current.
         self.changed(from - start, to - start);
         self.card_changed(from - start, to - start);

@@ -574,3 +574,38 @@ The same run dumped 3909 console shaders: 32 `InterpolateStrands`, 7
 `docs/hair-shaders.txt`). 3681 of the 3909 differ between the pre-merge and
 merged translators, so a byte-level diff cannot point at the spikes; the
 comparison has to be at IR level on those 40.
+
+### Hair, offline: what actually differs (no runs)
+
+`tools/zx_shader_parts.py` compares two translators' DXIL for the same console
+shader **part by part** instead of byte by byte, because a byte diff said 3681 of
+3909 differ and that says nothing. A DXIL container is a set of named parts
+(`DXIL` bitcode, `ISG1`/`OSG1`/`PSG1` signatures, `PSV0` state, `STAT`, …).
+
+Across all 3909 shaders translated by both the pre-merge and the merged
+translator:
+
+```
+3544  DXIL            (instruction selection only)
+ 137  DXIL,PSV0
+ 228  identical
+```
+
+and across the **40 strand-hair shaders** (`docs/hair-shaders.txt`: 33 compute,
+5 vertex, 2 pixel):
+
+```
+  40  DXIL            (no signature and no PSV0 change at all)
+```
+
+So the merge did not change what the renderer sees for hair — no output
+signature, no interpolation modes, no PSV flags, no bindings — only the
+instructions the translator emits. That rules out the whole "wrong binding /
+wrong state / wrong coverage flag" family and narrows the spikes to instruction
+selection inside the strand programs.
+
+Next, offline: disassemble the two DXIL of one strand shader (e.g. the `VisHair`
+compute `b6df66af105d8b2d`) and diff the IR. `llvm-dis` from
+`rustup component add llvm-tools-preview` reads LLVM bitcode; if it refuses the
+DXIL container, the fallback is a small IR text dump inside `victory-shader`
+(both trees carry the same example, `crates/victory-shader/examples/translate`).

@@ -14358,6 +14358,8 @@ impl Batch {
         let _flush = crate::timeline::span("refreshes of copies");
         let started = std::time::Instant::now();
         let before = [0, 2].map(|i| PREPARING[i].load(Ordering::Relaxed));
+        #[cfg(feature = "diagnostics")]
+        let split_before = crate::shadow::split_mark();
         // Filter out spans known to copy nothing BEFORE `ask_ahead` and
         // `wide_each_scoped` so clean buffers never inflate `GetWriteWatch`
         // ranges, thread dispatch counts, `Arc<Shadow>` clones, or cross-core
@@ -14438,7 +14440,11 @@ impl Batch {
                 .collect();
             FRONT[3].fetch_add(ranges.len() as u64, Ordering::Relaxed);
             if !ranges.is_empty() {
+                #[cfg(feature = "diagnostics")]
+                let asking = std::time::Instant::now();
                 crate::watch::ask_ahead(&ranges);
+                #[cfg(feature = "diagnostics")]
+                crate::shadow::split(crate::shadow::ASKING_AHEAD, asking);
             }
         }
         FRONT[1].fetch_add(lap.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -14452,6 +14458,10 @@ impl Batch {
         let dirty = &self.front_dirty;
         let spans = &self.spans;
         let span_chunks = dirty.len().div_ceil(chunk);
+        // (From here the copies run: the wall time they take is what their
+        // parts are scaled to; the sift and the asking before it are not.)
+        #[cfg(feature = "diagnostics")]
+        let lead = started.elapsed().as_micros() as u64;
         crate::shadow::wide_each_scoped(due.len() + span_chunks, 1, &|lo, hi| {
             for job in lo..hi {
                 // The textures first: they are the longer pieces (one per claim).
@@ -14476,6 +14486,11 @@ impl Batch {
         PREPARING[2].fetch_sub(summed[1], Ordering::Relaxed);
         PREPARING[0].fetch_sub(summed[0], Ordering::Relaxed);
         PREPARING[0].fetch_add(took, Ordering::Relaxed);
+        // And where that time went: the parts as the wall time, not the sums
+        // (the copies ran from `lead`; what was sifted and asked before is not
+        // theirs).
+        #[cfg(feature = "diagnostics")]
+        crate::shadow::split_scale(&split_before, summed[0], took.saturating_sub(lead));
         SPLIT[6].fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
@@ -14519,6 +14534,12 @@ impl Batch {
             return;
         }
         let before = PREPARING[0].load(Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        let split_before = crate::shadow::split_mark();
+        // (From here the copies run: the wall time they take is what their
+        // parts are scaled to.)
+        #[cfg(feature = "diagnostics")]
+        let lead = started.elapsed().as_micros() as u64;
         crate::shadow::wide_each_scoped(due.len(), crate::shadow::wide_chunk(), &|lo, hi| {
             for (shadow, from, to) in &due[lo..hi] {
                 Self::update(shadow, *from, *to);
@@ -14527,6 +14548,8 @@ impl Batch {
         // The time counted is the time it took, not the threads' sum.
         let summed = PREPARING[0].load(Ordering::Relaxed).saturating_sub(before);
         PREPARING[0].fetch_sub(summed.saturating_sub(started.elapsed().as_micros() as u64), Ordering::Relaxed);
+        #[cfg(feature = "diagnostics")]
+        crate::shadow::split_scale(&split_before, summed, (started.elapsed().as_micros() as u64).saturating_sub(lead));
         let ns = started.elapsed().as_nanos() as u64;
         SPLIT[6].fetch_add(ns, Ordering::Relaxed);
         SPLIT[9].fetch_add(ns, Ordering::Relaxed);
@@ -14695,7 +14718,11 @@ impl Batch {
                 AMONG[3].fetch_add(ranges.len() as u64, Ordering::Relaxed);
             }
             if !ranges.is_empty() {
+                #[cfg(feature = "diagnostics")]
+                let asking = std::time::Instant::now();
                 crate::watch::ask_ahead(&ranges);
+                #[cfg(feature = "diagnostics")]
+                crate::shadow::split(crate::shadow::ASKING_AHEAD, asking);
                 snapped = false;
             }
             PREPARING[0].fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
@@ -14711,6 +14738,8 @@ impl Batch {
             // The time counted is the time it took, not the threads' sum.
             let started = std::time::Instant::now();
             let before = PREPARING[0].load(Ordering::Relaxed);
+            #[cfg(feature = "diagnostics")]
+            let split_before = crate::shadow::split_mark();
             FLUSHES[3].fetch_add(self.refreshes.len() as u64, Ordering::Relaxed);
             if light {
                 // Zero-alloc scoped pass: grain 1 when no-ops were already
@@ -14745,6 +14774,8 @@ impl Batch {
             }
             let summed = PREPARING[0].load(Ordering::Relaxed).saturating_sub(before);
             PREPARING[0].fetch_sub(summed.saturating_sub(started.elapsed().as_micros() as u64), Ordering::Relaxed);
+            #[cfg(feature = "diagnostics")]
+            crate::shadow::split_scale(&split_before, summed, started.elapsed().as_micros() as u64);
         } else if check_noop {
             if !snapped {
                 crate::watch::ahead_snapshot_into(&mut self.ahead_snap);
@@ -16436,6 +16467,12 @@ impl Meter {
             let scale = if i % 2 == 0 { 1e3 } else { 1e6 };
             PREPARING[i].swap(0, Ordering::Relaxed) as f64 / scale / frames
         });
+        // Where the copies' time went, after the figure it explains (diagnostics
+        // builds only: release builds pay nothing and say nothing more).
+        #[cfg(feature = "diagnostics")]
+        let copy_split = crate::shadow::copy_split_line(copy_ms, frames);
+        #[cfg(not(feature = "diagnostics"))]
+        let copy_split = "";
         let [back_ms, back_mb] = [0, 1].map(|i| {
             COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / frames
         });
@@ -16898,7 +16935,7 @@ impl Meter {
             let [raw_srv, raw_uav] = crate::descriptor::host::raw_view_counts();
             tracing::info!(
                 "{fps:.1} fps, {ms:.1} ms/frame ({cpu:.1} preparing: copies {copy_ms:.1} ms \
-                 {copy_mb:.1} MB, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
+                 {copy_mb:.1} MB{copy_split}, textures {texture_ms:.1} ms {texture_mb:.1} MB; {gpu:.1} on the \
                  GPU; {back_ms:.1} copying back {back_mb:.1} MB), {draws:.0} draws/frame, \
                  dropped {dropped:.0} draws or dispatches ({making} being made) and \
                  {indirect:.0} indirect ({left_out:.0} of all these left out on purpose: \
