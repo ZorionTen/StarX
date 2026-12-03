@@ -756,3 +756,37 @@ Three-way comparison is now reproducible for any shader:
 `/mnt/d/tmp/fox` holds foxhound's tree with the same `translate` example added
 (their `translate` is public), so `dxc -dumpbin` on `pre` / `main` / `fox`
 outputs gives the table above per shader.
+
+### Hair, offline: the f16 half selection moved (and align4 is a no-op)
+
+Two hypotheses tested by reading IR, no runs spent:
+
+**`align4` is a no-op for the strand data.** 132 `and i32 %x, -4` sites in
+`InterpolateStrands` exist only in the merged translator (pre-merge 0, foxhound
+0). Tracing their operands: the masked values are already 4-aligned by
+construction — `index × 336 + field` with 4-aligned fields, and where two
+runtime values are added, one of them is itself masked (`and 65532, …`,
+`and 524284, …`). So `VICTORY_VMEM_ALIGN4=0` would delete redundant masks and
+change no address. Not the bug; the reviewer's warning (check before running)
+saved that run.
+
+**The f16 half selection changed.** Grouping each `legacyF16ToF32` call by the
+shape of its operand:
+
+| operand shape | pre-merge | merged |
+|---|---|---|
+| `and %x, 65535` (low half) | 16 | **6** |
+| `lshr %x, 16` (high half) | 19 | **25** |
+| total conversions | 110 | 106 |
+
+Ten conversions moved from the low half to the high half; four conversions
+disappeared. `f16_nearest`, `f16_operand` and `f16_toward_zero` are byte-identical
+between the two trees, so the change is upstream of them — in how the packed
+pair's halves are selected, which is exactly the kind of off-by-one-half that
+would put a strand point on the wrong strand.
+
+Next: read who feeds those conversions in both IRs (the value before the
+`and`/`lshr`), and find the emitter that chooses the half; `033c372c` ("a packed
+word written to all four channels is stored as an integer") is the commit whose
+revert hung 28 compute pipelines, i.e. later commits depend on it — read it
+rather than reverting it.
