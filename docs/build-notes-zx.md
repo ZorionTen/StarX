@@ -919,3 +919,18 @@ that does not show in the IR text, or (b) **driver sensitivity to the optimised
 shape** — the optimised module is 831 lines instead of 903 for the vertex program.
 Practical consequence: `427` (everything except `REUSE|LOADS`) is the candidate
 configuration — most of the optimiser kept, the collapse avoided.
+
+### The "hanging" pipelines are big modules, not hung builds
+
+19 shader hashes were abandoned by the 10 s give-up limit over the bisect runs.
+14 of them were in the earlier `VICTORY_SHADER_SAVE` dump; translating all 14
+offline takes **1.3 s total**, so our translation is not the problem — but the
+modules are enormous: 107 KB, 171 KB, 205 KB and **385 KB** of DXIL for one
+compute program, where the strand-hair compute is 55 KB. A driver compile of a
+385 KB module can trivially exceed 10 s and often 30 s (the 30 s run still lost
+17), which is why raising the limit did not save them.
+
+So the give-up limit cannot fix these: the fix is to shrink those modules (code
+size / loop limits, `VICTORY_SHADER_LOOP_LIMIT`), and until then they are
+blacklisted and their draws never happen. That is also the "125–2770 draws
+skipped, their shaders cannot be converted yet" in the overlay.
