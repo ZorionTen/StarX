@@ -730,3 +730,29 @@ So the merged bench set's card defaults stay. `CARD_CPU_FILE` remains test-only.
 The card's 55 ms is therefore not self-inflicted by these switches, and the next
 work is not another switch: it is foxhound's guard-by-page / read-only-skip work,
 which targets the 28 ms of copies directly.
+
+### Three translators, one shader (offline)
+
+With `dxc -dumpbin` on each translator's output for the same console shader, the
+hair generator `InterpolateStrands` (`006d583a371f22ec.compute`) reads:
+
+| op | pre-merge | merged | foxhound |
+|---|---|---|---|
+| total instructions | 6 696 | 6 795 | **6 530** |
+| `and` | 316 | **418** | 300 |
+| `legacyF16ToF32` | 111 | 107 | **72** |
+| `dx.op.unary.f32` | 176 | 176 | **124** |
+| `select` | 687 | 694 | 663 |
+| `createHandleFromHeap` | 15 | 15 | 9 |
+
+So the merge added masks and dropped a few f16 conversions, while foxhound's
+newer translator goes further in a different direction (half the f16
+conversions, a third fewer unary ops, fewer handle creations). The merged
+output being *more* masked than both neighbours is the thing that stands out,
+but the masks traced so far (`index × 336 + field`) are no-ops on 4-aligned
+fields.
+
+Three-way comparison is now reproducible for any shader:
+`/mnt/d/tmp/fox` holds foxhound's tree with the same `translate` example added
+(their `translate` is public), so `dxc -dumpbin` on `pre` / `main` / `fox`
+outputs gives the table above per shader.
