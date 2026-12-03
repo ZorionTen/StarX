@@ -18,6 +18,12 @@ fail=0
 bad() { printf '  FAIL %s\n' "$*"; fail=$((fail + 1)); }
 ok() { printf '  ok   %s\n' "$*"; }
 
+# `zx-arm-check.sh stamp` writes the stamp the gate looks for; the hash is
+# computed in exactly one place, so a manual `sha256sum` cannot disagree with it.
+STAMP=${STAMP:-/tmp/opencode/zx/review-stamp}
+stamp_hash() { { sha256sum "$LAUNCHER"; sha256sum "$REPO/apps/victory/src/play.rs"; } | sha256sum | cut -d" " -f1; }
+if [ "${1:-}" = "stamp" ]; then mkdir -p "$(dirname "$STAMP")"; stamp_hash >"$STAMP"; echo "stamped $(cat "$STAMP")"; exit 0; fi
+
 echo "== launcher: $LAUNCHER"
 [ -f "$LAUNCHER" ] || { echo "  FAIL missing"; exit 1; }
 
@@ -40,7 +46,11 @@ fi
 # Provenance: a binary older than the newest source file is a stale build, and
 # a stale build is indistinguishable from a fresh one by size alone (this caught
 # a run where "deployed" printed and the copy had silently failed).
-newest_src=$(find "$REPO/apps" "$REPO/crates" -name '*.rs' -newer "$GAME/$exe" -print -quit 2>/dev/null)
+# Examples, tests and benches do not go into the binary: an edit there must not
+# force a rebuild (the disassembler and the translate oracle live in examples/).
+newest_src=$(find "$REPO/apps" "$REPO/crates" -name '*.rs' \
+    -not -path '*/examples/*' -not -path '*/tests/*' -not -path '*/benches/*' \
+    -newer "$GAME/$exe" -print -quit 2>/dev/null)
 if [ -z "$newest_src" ]; then
     ok "binary is newer than every source file"
 else
@@ -86,6 +96,20 @@ if [ -d "$VICTORY/save-golden" ]; then
         bad "golden has no slot directory: capture would restore a flattened tree"
 else
     bad "no golden saves: every run starts wherever the last one ended"
+fi
+
+# 5. A reviewer pass over the exact launcher that is armed. The stamp is the
+#    launcher's hash, written only after a review; any edit invalidates it, so
+#    "I armed it without a pass" cannot happen silently again.
+STAMP=${STAMP:-/tmp/opencode/zx/review-stamp}
+# The launcher alone is not the whole configuration: KEPT and settings() in
+# play.rs decide what a launcher value even reaches, so both are hashed (the
+# reviewer's note: the stamp must not survive a change to either).
+hash=$(stamp_hash)
+if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$hash" ]; then
+    ok "reviewed configuration (stamp matches this launcher)"
+else
+    bad "no reviewer pass for this launcher - run the reviewer, then: sha256sum <launcher> | cut -d' ' -f1 > $STAMP"
 fi
 
 echo

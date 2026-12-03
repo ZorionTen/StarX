@@ -823,3 +823,22 @@ using `crates/victory-shader/examples/translate` as the oracle: copy premerge
 versions of a function group into our tree, build the example (no game), translate
 this one shader, and compare the f16 signature (`and 65535` / `lshr 16` counts,
 16/19 vs 6/25). Whichever group flips the signature contains the change.
+
+### The hair spikes are an optimiser pass (found)
+
+`VICTORY_SHADER_OPT=32` — every module pass off, the lowering-time `FIRST`
+switch kept exactly as the default build has it — renders **clean hair**. The
+default (`447`, every pass but `WIDE`) renders the spikes. So the merge's
+translation is fine; a pass over the emitted module corrupts it.
+
+Bits, for the bisect (`emit/bitcode/opt.rs`): `DEAD 1`, `FOLD 2`, `REUSE 4`,
+`FACTS 8`, `LOADS 16`, `FIRST 32` (lowering, not a pass), `WIDE 64`,
+`LICM 128`, `BARRIERS 256`. Default `447`.
+
+Next: add passes back from `32` until the spikes return. The passes that move
+values between places — `REUSE` (one instruction for one value) and `LOADS`
+(one read for one place, store-to-load forwarding, non-aliasing read reuse) —
+are the ones that could conflate a low-half read with a high-half read of the
+same operand, which is the shape of the difference already measured (ten
+conversions fed `and 65535` becoming `lshr 16`, four vanishing). Tested first:
+`32 | REUSE | LOADS` = `52`.
