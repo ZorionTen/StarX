@@ -872,3 +872,27 @@ Consequences for the bisect, from the reviewer:
 Also worth fixing after the bisect: 10 s is too tight while 3 000 pipelines are
 compiled at once, so slow-but-fine builds are abandoned and their objects
 disappear permanently.
+
+### The hair bisect, done offline: `REUSE` collapses the strand conversions
+
+The mask only changes what the translator emits, so the bisect can run on one
+`.cdxil` with no game at all (`VICTORY_SHADER_OPT=...` + the `translate` example,
+then `dxc -dumpbin` to count). Conversions (`legacyF16ToF32`) per program:
+
+| mask | passes | vertex | compute |
+|---|---|---|---|
+| 427 | FIRST+DEAD+FOLD+FACTS+LICM+BARRIERS | **24** | **139** |
+| 443 | 427 + REUSE | 24 | 139 |
+| 431 | 427 + LOADS | 12 | 107 |
+| 447 | everything (default) | 12 | 107 |
+
+So **`REUSE` is the pass that halves the conversions** (`LOADS` changes nothing:
+`447 - LOADS` = 431 still shows 12/107). But `REUSE` alone is not enough: at 52
+(`FIRST+REUSE+LOADS`, no DEAD/FOLD/FACTS) the picture was clean and the mask
+stays at 24/139, so the collapse needs `REUSE` **on top of** the other passes.
+
+Read against the picture — 43/52/35 clean, 447 spiky — the picture flips exactly
+where `REUSE` starts collapsing conversions under `FOLD`: two f16 conversions the
+console makes on *different* values become one, which is a strand point reading
+another strand's data. Next: read `REUSE`'s domination scope (`opt.rs:2000`, the
+`key()` at 1744) for where two values of different scopes can be given one key.
