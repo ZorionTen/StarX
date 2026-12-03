@@ -150,6 +150,41 @@ fn dominates(idom: &[usize], a: usize, b: usize) -> bool {
     }
 }
 
+/// Whether `VICTORY_REUSE_CHECK` asks the [`REUSE`] sites to check that a
+/// value taken from `known` is defined by a block that dominates the one
+/// using it. Read once; one load per site when unset.
+fn reuse_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_REUSE_CHECK").is_some())
+}
+
+/// The [`REUSE`] check's line for `key` read from `known` as `first` in
+/// block `b`, whose defining block is `def_block[first]`. Prints to stderr
+/// (the crate has no `tracing`); does nothing when `def_block` is empty, so
+/// the check costs one branch when `VICTORY_REUSE_CHECK` is unset.
+fn check_reuse(
+    idom: &[usize],
+    def_block: &[usize],
+    b: usize,
+    first: V,
+    key: &Key,
+    name: &str,
+) {
+    if def_block.is_empty() {
+        return;
+    }
+    let V::Inst(d) = first else { return };
+    let Some(&define) = def_block.get(d as usize) else {
+        return;
+    };
+    if define == usize::MAX || !dominates(idom, define, b) {
+        eprintln!(
+            "REUSE used a non-dominating value: block {b} reused from block {define}, \
+             key={key:?}, instruction={name}"
+        );
+    }
+}
+
 /// The comparison that holds exactly when `p` does not (floats 0-15,
 /// integers 32-41).
 fn opposite(p: u8) -> u8 {
@@ -1771,6 +1806,18 @@ impl Module {
         })
     }
 
+    /// A name for instruction `i` in the [`REUSE`] check's lines: a call's
+    /// callee, else the operation as written.
+    fn check_name(&self, i: u32) -> String {
+        match &self.insts[i as usize].op {
+            Op::Call(f, _) => match self.funcs.get(*f as usize) {
+                Some(f) if !f.name.is_empty() => f.name.clone(),
+                _ => format!("call #{}", f),
+            },
+            op => format!("{op:?}"),
+        }
+    }
+
     /// [`FOLD`], [`REUSE`], [`FACTS`], [`LOADS`] and [`BARRIERS`]: one walk
     /// over the dominator tree. Returns whether anything changed.
     fn merge(&mut self, passes: u32) -> bool {
@@ -1780,6 +1827,20 @@ impl Module {
         let effects = self.effects();
         let tree = self.dominator_tree();
         let escaped = self.escaped_globals(&tree.order);
+        // `VICTORY_REUSE_CHECK`: where each instruction is defined, for the
+        // REUSE sites' dominance checks (empty when the switch is unset).
+        let check = reuse_check();
+        let def_block: Vec<usize> = if check {
+            let mut def = vec![usize::MAX; self.insts.len()];
+            for &b in &tree.order {
+                for &i in self.blocks[b].phis.iter().chain(&self.blocks[b].body) {
+                    def[i as usize] = b;
+                }
+            }
+            def
+        } else {
+            Vec::new()
+        };
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut changed = false;
         // Joins of one value: until none is left (one gone can leave
@@ -1958,6 +2019,18 @@ impl Module {
                                 c1.max(c2),
                             ))
                         {
+                            if check {
+                                let key =
+                                    Key::Bin(Bin::And as u8, c1.min(c2), c1.max(c2));
+                                check_reuse(
+                                    &tree.idom,
+                                    &def_block,
+                                    b,
+                                    both,
+                                    &key,
+                                    &self.check_name(i),
+                                );
+                            }
                             self.insts[i as usize].op = Op::Select(both, t2, f);
                             changed = true;
                             folded_sel = true;
@@ -1973,6 +2046,17 @@ impl Module {
                                 c1.max(c2),
                             ))
                         {
+                            if check {
+                                let key = Key::Bin(Bin::Or as u8, c1.min(c2), c1.max(c2));
+                                check_reuse(
+                                    &tree.idom,
+                                    &def_block,
+                                    b,
+                                    either,
+                                    &key,
+                                    &self.check_name(i),
+                                );
+                            }
                             self.insts[i as usize].op = Op::Select(either, t, f2);
                             changed = true;
                             folded_sel = true;
@@ -2002,6 +2086,53 @@ impl Module {
                     && let Some(key) = self.key(i)
                 {
                     if let Some(&first) = known.get(&key) {
+                        if check {
+                            check_reuse(
+                                &tree.idom,
+                                &def_block,
+                                b,
+                                first,
+                                &key,
+                                &self.check_name(i),
+                            );
+                            // The counts say two f16 conversions become one: if
+                            // the value this call is replaced with does not
+                            // compute the same key at the same type, the merge
+                            // took another value — print both sources.
+                            if let Op::Call(f, args) = &self.insts[i as usize].op
+                                && self
+                                    .funcs
+                                    .get(*f as usize)
+                                    .is_some_and(|f| f.name.contains("legacyF16ToF32"))
+                            {
+                                // The first argument is the `dx.op` code; the
+                                // sources are the values after it.
+                                let src = args.get(1..).unwrap_or(&[]).to_vec();
+                                let (src2, same) = match first {
+                                    V::Inst(x) => {
+                                        let other = &self.insts[x as usize];
+                                        let src2 = match &other.op {
+                                            Op::Call(_, a) => {
+                                                a.get(1..).unwrap_or(&[]).to_vec()
+                                            }
+                                            _ => Vec::new(),
+                                        };
+                                        (
+                                            src2,
+                                            other.ty == self.insts[i as usize].ty
+                                                && self.key(x).as_ref() == Some(&key),
+                                        )
+                                    }
+                                    _ => (Vec::new(), false),
+                                };
+                                if !same {
+                                    eprintln!(
+                                        "f16 conversion merged: block {b}, from instruction {i}, \
+                                         to {first:?}, source {src:?} vs {src2:?}"
+                                    );
+                                }
+                            }
+                        }
                         repl[i as usize] = Some(first);
                         changed = true;
                         continue;

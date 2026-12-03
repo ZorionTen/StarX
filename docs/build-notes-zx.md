@@ -896,3 +896,26 @@ where `REUSE` starts collapsing conversions under `FOLD`: two f16 conversions th
 console makes on *different* values become one, which is a strand point reading
 another strand's data. Next: read `REUSE`'s domination scope (`opt.rs:2000`, the
 `key()` at 1744) for where two values of different scopes can be given one key.
+
+### REUSE is correct; the difference it makes is legitimate
+
+Instrumented `opt.rs` (`VICTORY_REUSE_CHECK=1`) and translated the strand programs
+offline at the default mask:
+
+- **1 347** `known` reuses, **every one** defined by a *dominating* block — no
+  violation of the check the reviewer proposed;
+- every `legacyF16ToF32` merge was **key-identical at the same type**, so the
+  24→12 halving (vertex) and 139→107 (compute) is CSE of identical conversions,
+  not a value substitution;
+- the nested-select fold that runs only with FOLD+REUSE was **never taken** on
+  these programs.
+
+Mask arithmetic corrected: `431` = `447 − LOADS` reproduces `447` byte for byte,
+`443` = `447 − REUSE` reproduces `427`. So REUSE is the pass that changes this
+code, but its transformations are sound on this input.
+
+That moves the suspicion from "wrong value" to (a) a REUSE×FOLD/FACTS interaction
+that does not show in the IR text, or (b) **driver sensitivity to the optimised
+shape** — the optimised module is 831 lines instead of 903 for the vertex program.
+Practical consequence: `427` (everything except `REUSE|LOADS`) is the candidate
+configuration — most of the optimiser kept, the collapse avoided.
