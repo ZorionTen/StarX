@@ -705,3 +705,28 @@ guard-by-page work (`VICTORY_GUARD_PAGES_MOST`/`_HOT_MS`, a write fault opening
 4 KiB instead of the whole block), the read-only skip (`VICTORY_GPU_RO_SKIP`
 on by default), pass leave-out by hash (`VICTORY_LEAVE_OUT=<16-hex>,…`) and the
 title-profile machinery behind it.
+
+### The card-side defaults were right (run 20261203-061337)
+
+Measured with `CARD_STEPS=0 CARD_ALL=0 CARD_CPU_FILE=0` (and, unluckily, 3 957
+shaders retranslating because the release binary changed — the pipeline library
+loaded, the shader cache did not):
+
+```
+frame 85.6 ms   preparing 50.3   copies 29.6 / 76 MB   copy-back 13.8 (was 20.7)
+GPU (fence) 26.4 ms (was 6-8)   card 55.3 (was 56.6)   submitting 81.4 (was 63)
+```
+
+Three conclusions:
+
+- **`CARD_ALL=1` is load-bearing.** With it at 0 the shaders read title buffers
+  over the bus and the card's own work in *our* submissions jumps 6–8 → 26 ms.
+  That is exactly the fault the switch exists for.
+- **`CARD_STEPS=2` is load-bearing on the CPU side too.** At 0 the submitting
+  thread goes 63 → 81 ms; the card work it moves is cheaper than the wait.
+- The only gain was copy-back 20.7 → 13.8 ms, i.e. ~7 ms, against ~18 ms lost.
+
+So the merged bench set's card defaults stay. `CARD_CPU_FILE` remains test-only.
+The card's 55 ms is therefore not self-inflicted by these switches, and the next
+work is not another switch: it is foxhound's guard-by-page / read-only-skip work,
+which targets the 28 ms of copies directly.
