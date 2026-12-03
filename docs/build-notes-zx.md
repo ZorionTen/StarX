@@ -841,4 +841,11 @@ values between places — `REUSE` (one instruction for one value) and `LOADS`
 are the ones that could conflate a low-half read with a high-half read of the
 same operand, which is the shape of the difference already measured (ten
 conversions fed `and 65535` becoming `lshr 16`, four vanishing). Tested first:
-`32 | REUSE | LOADS` = `52`.
+`32 | REUSE | LOADS` = `52` — hair **clean**, so those two value passes are
+exonerated. Remaining suspects: `DEAD 1`, `FOLD 2`, `FACTS 8`, `LICM 128`,
+`BARRIERS 256`; next mask `35` (`FIRST|DEAD|FOLD`).
+
+The 52 run also rebuilt every pipeline (the shader-opt value is in the cache
+key): `made=2510`, and for a while the overlay said "39 shaders still compiling,
+missing objects" with white blocks over the character — that is the compile
+queue, not corruption.

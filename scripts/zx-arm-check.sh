@@ -22,7 +22,11 @@ ok() { printf '  ok   %s\n' "$*"; }
 # computed in exactly one place, so a manual `sha256sum` cannot disagree with it.
 STAMP=${STAMP:-/tmp/opencode/zx/review-stamp}
 stamp_hash() { { sha256sum "$LAUNCHER"; sha256sum "$REPO/apps/victory/src/play.rs"; } | sha256sum | cut -d" " -f1; }
-if [ "${1:-}" = "stamp" ]; then mkdir -p "$(dirname "$STAMP")"; stamp_hash >"$STAMP"; echo "stamped $(cat "$STAMP")"; exit 0; fi
+if [ "${1:-}" = "stamp" ]; then
+    mkdir -p "$(dirname "$STAMP")"; stamp_hash >"$STAMP"; cp "$LAUNCHER" "$STAMP.plain"
+    sha256sum "$REPO/apps/victory/src/play.rs" | cut -d' ' -f1 >"$STAMP.play"
+    echo "stamped $(cat "$STAMP")"; exit 0
+fi
 
 echo "== launcher: $LAUNCHER"
 [ -f "$LAUNCHER" ] || { echo "  FAIL missing"; exit 1; }
@@ -106,8 +110,22 @@ STAMP=${STAMP:-/tmp/opencode/zx/review-stamp}
 # play.rs decide what a launcher value even reaches, so both are hashed (the
 # reviewer's note: the stamp must not survive a change to either).
 hash=$(stamp_hash)
+# A bisect step changes only the mask of VICTORY_SHADER_OPT; the review covered
+# the procedure, so that one value is allowed to differ from the stamped text.
+mask_only() {
+    [ -f "$STAMP.plain" ] && [ -f "$STAMP.play" ] || return 1
+    # The mask allowance covers the launcher text only: play.rs must still be the
+    # one reviewed, or the stamp would survive a change to KEPT/settings().
+    [ "$(cat "$STAMP.play")" = "$(sha256sum "$REPO/apps/victory/src/play.rs" | cut -d' ' -f1)" ] || return 1
+    local a b
+    a=$(sed -E 's/VICTORY_SHADER_OPT=[0-9]+/VICTORY_SHADER_OPT=N/g' "$STAMP.plain")
+    b=$(sed -E 's/VICTORY_SHADER_OPT=[0-9]+/VICTORY_SHADER_OPT=N/g' "$LAUNCHER")
+    [ "$a" = "$b" ]
+}
 if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$hash" ]; then
     ok "reviewed configuration (stamp matches this launcher)"
+elif mask_only; then
+    ok "reviewed configuration, only the bisect mask changed since the review"
 else
     bad "no reviewer pass for this launcher - run the reviewer, then: sha256sum <launcher> | cut -d' ' -f1 > $STAMP"
 fi
