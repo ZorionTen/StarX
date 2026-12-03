@@ -678,3 +678,30 @@ so `and …, -4` cannot change the address — it is not what displaces strands.
 remaining hair difference is elsewhere: the strand programs differ in packed-field
 extraction (`and 255`, `lshr/shl 16`) and in how many `legacyF16ToF32` calls they
 make (111 → 107 in `InterpolateStrands`).
+
+### The card-side defaults test (armed), and what foxhound's 30 fps means
+
+Armed: `--set VICTORY_CARD_STEPS=0 --set VICTORY_CARD_ALL=0 --set VICTORY_CARD_CPU_FILE=0`
+on the launch line (`--set` lands after `SETTINGS`, so it needs no `KEPT` entry —
+the environment route would be swept).
+
+Reviewer notes to read the run with:
+
+- `CARD_CPU_FILE` is **dead in production** (its only readers are inside
+  `#[cfg(test)]`), so its flip is a no-op; the run really tests the other two.
+- `CARD_STEPS=0` is correctness-neutral (stage 2 is documented as
+  value-preserving) but it *trades* GPU copy-engine work — 2 000–5 000 small
+  fills a frame through an intermediate buffer — for CPU waits. So judge it by
+  median frame time **and** the submitting thread's wait, not by card time.
+- If the card's 53–57 ms does not fall, the next suspects are the per-frame
+  card compares (8 843 pieces) and the mesh/pipeline counts, not this stage.
+
+foxhound's headline numbers, for calibration: **33.3 ms median, mean 34.4 ms,
+97 of 1 175 seconds at 40 ms or more** at 1440p DLSS Quality on a 12 GB RTX —
+with the same 17–25 ms of copies we have. Their "100 fps" reports are frame
+generation showing 3–6× the rendered frames (`VICTORY_FRAMEGEN_FRAMES` up to 6
+on RTX 50), not a 100 fps render. What we have not adopted from them: the
+guard-by-page work (`VICTORY_GUARD_PAGES_MOST`/`_HOT_MS`, a write fault opening
+4 KiB instead of the whole block), the read-only skip (`VICTORY_GPU_RO_SKIP`
+on by default), pass leave-out by hash (`VICTORY_LEAVE_OUT=<16-hex>,…`) and the
+title-profile machinery behind it.
