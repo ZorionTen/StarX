@@ -790,3 +790,36 @@ Next: read who feeds those conversions in both IRs (the value before the
 word written to all four channels is stored as an integer") is the commit whose
 revert hung 28 compute pipelines, i.e. later commits depend on it — read it
 rather than reverting it.
+
+### Now we can read the console shader itself
+
+`crates/victory-shader/examples/disasm.rs` decodes a `.cdxil` with the crate's own
+RDNA2 decoder (`gfx10::decode`) and prints each instruction with its `opsel`,
+`opsel_hi`, SDWA selectors and sources. On `InterpolateStrands`
+(`006d583a371f22ec.compute`, 2 996 instructions):
+
+```
+03d0  v_cvt_f32_f16  dst=v48 ... src=[s0]
+0504  v_cvt_f32_f16  dst=v56 ... src=[v14]                  low half
+0508  v_cvt_f32_f16  dst=v57 ... src=[v14] sdwa_src_sel=[5] high half
+0524  v_cvt_f32_f16  dst=v58 ... src=[v15]                  low half
+0528  v_cvt_f32_f16  dst=v59 ... src=[v15] sdwa_src_sel=[5] high half
+```
+
+So the console deinterleaves a packed f16 pair with **SDWA** (`src_sel` 5 = the
+high 16 bits), not with `opsel` — every conversion here is VOP1, where `opsel` is
+not even encoded. Only two of the 16 conversions read the high half.
+
+Checks done on the translations since: both trees handle SDWA (15 `sdwa` sites
+each); the ordering low-then-high is the same in both IRs; the extra `and -4`
+masks are no-ops. The remaining divergence is *which* values reach the
+conversions (merged: ten fewer from `and 65535`, six more from `lshr 16`), and
+every f16 helper (`f16_operand`, `f16_nearest`, `f16_toward_zero`, `half_fsrc`,
+`write_half`, `low_half`, `round_half`) is byte-identical between the trees — so
+it is made by another lowering that reaches that code.
+
+Next, offline: bisect the merge's shader-crate changes **by function group**,
+using `crates/victory-shader/examples/translate` as the oracle: copy premerge
+versions of a function group into our tree, build the example (no game), translate
+this one shader, and compare the f16 signature (`and 65535` / `lshr 16` counts,
+16/19 vs 6/25). Whichever group flips the signature contains the change.
