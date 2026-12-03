@@ -270,6 +270,19 @@ pub(crate) fn moving() -> bool {
 type Ranges = HashMap<(usize, usize), (u64, u64, u64, u32)>;
 static RANGES: Mutex<Option<Ranges>> = Mutex::new(None);
 
+/// Whether the per-range copy bookkeeping is kept (`VICTORY_COPY_RANGES=1` for
+/// the ranges copied, `VICTORY_COPY_CLASS=1` for the copies' classes too; off
+/// by default). [`range`] and [`copied_into`] hash a range and update an entry
+/// behind one global lock on every shadow refresh, from every worker thread -
+/// thousands a frame - and that contention lands after the copy split is
+/// recorded, in the wall time the frame line's copies figure counts. Off, a
+/// refresh pays neither, and the "copied from ..." and "copies into host copies
+/// by class" lines say nothing.
+pub(crate) fn ranges_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| class_on() || std::env::var_os("VICTORY_COPY_RANGES").is_some_and(|v| v == "1"))
+}
+
 /// Per range copied whole because its memory is not watched (start,
 /// length): copies and microseconds.
 static WHOLE: Mutex<Option<HashMap<(usize, usize), (u64, u64)>>> = Mutex::new(None);
@@ -440,7 +453,8 @@ pub(crate) fn compared(src: usize, len: usize, written: usize) {
     e.1 += written as u64;
 }
 
-/// A copy of `len` bytes from `src` (memory type `kind`) took `us`.
+/// A copy of `len` bytes from `src` (memory type `kind`) took `us`
+/// ([`ranges_on`]).
 pub(crate) fn range(src: usize, len: usize, us: u64, kind: u32) {
     let mut map = RANGES.lock().unwrap_or_else(|e| e.into_inner());
     let e = map
@@ -585,7 +599,8 @@ static CLASS: Mutex<Option<Class>> = Mutex::new(None);
 
 /// `bytes` of title memory went into `shadow`'s host copy when a submission
 /// was prepared: `VICTORY_COPY_CLASS`'s first copy of it or a later one
-/// ([`Shadow::first_copy`](crate::shadow::Shadow::first_copy)).
+/// ([`Shadow::first_copy`](crate::shadow::Shadow::first_copy)); called under
+/// [`ranges_on`].
 pub(crate) fn copied_into(shadow: &crate::shadow::Shadow, bytes: usize) {
     if bytes == 0 || !CLASS_ON.load(Relaxed) {
         return;
@@ -2303,7 +2318,7 @@ pub(crate) fn log(frames: f64) {
         unsafe { VirtualQuery(src as *const _, &mut info, size_of_val(&info)) };
         let kind = info.Type;
         tracing::info!(
-            "  copied from {src:#x}+{len:#x} (memory {kind:#x}): {:.1}x/frame, {:.2} MB/frame, {:.2} ms/frame",
+            "  copied from {src:#x}+{len:#x} (memory {kind:#x}, VICTORY_COPY_RANGES=1): {:.1}x/frame, {:.2} MB/frame, {:.2} ms/frame",
             n as f64 / frames,
             bytes as f64 / 1e6 / frames,
             us as f64 / 1e3 / frames

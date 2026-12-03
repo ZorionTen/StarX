@@ -14290,13 +14290,18 @@ impl Batch {
         let _one = crate::timeline::span("a copy's refresh");
         let copied = shadow.update(from, to - from);
         let us = started.elapsed().as_micros() as u64;
+        // The per-range lines and the copies' classes: a lock, a hash and an
+        // entry per refresh on every worker thread, off unless asked for
+        // (`VICTORY_COPY_RANGES=1`, `VICTORY_COPY_CLASS=1`), because that
+        // contention lands in the wall time this figure counts.
         #[cfg(feature = "diagnostics")]
-        crate::copystat::range(from, to - from, us, 0);
-        // The bytes that went into this host copy: its first (the copy was
-        // newly made, or made again) or copying again what it held
-        // (`VICTORY_COPY_CLASS=1`).
-        #[cfg(feature = "diagnostics")]
-        crate::copystat::copied_into(shadow, copied);
+        if crate::copystat::ranges_on() {
+            crate::copystat::range(from, to - from, us, 0);
+            // The bytes that went into this host copy: its first (the copy was
+            // newly made, or made again) or copying again what it held
+            // (`VICTORY_COPY_CLASS=1`).
+            crate::copystat::copied_into(shadow, copied);
+        }
         PREPARING[0].fetch_add(us, Ordering::Relaxed);
         PREPARING[1].fetch_add(copied as u64, Ordering::Relaxed);
         crate::cores::log::note(crate::cores::log::COPIES, us);

@@ -3911,15 +3911,19 @@ pub(crate) static ECHO: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 /// in `host`, the copies' microseconds), in nanoseconds: the write watch asked
 /// from the refresh itself (`watch::writes`), the one asking the front makes in
 /// advance of the copies running on several threads (`watch::ask_ahead`, one
-/// thread's time and not a sum), the walk of a range's 64 KiB pages and the
-/// dword diff that finds what changed, and the move of the bytes into the host
-/// copy. What none of them times - the copy's lock waited for, the spans' sift,
-/// the threads' dispatch - is the frame-rate line's "other".
+/// thread's time and not a sum), a page that is not wholly new - read from
+/// title memory and diffed, with the differing dwords stored in the same pass
+/// where the diff and the store are fused ([`WALKING`]) - and the move of whole
+/// pages and whole ranges into the host copy ([`MOVING`]). What none of them
+/// times - the copy's lock waited for, the spans' sift, the threads' dispatch -
+/// is the frame-rate line's "other".
 #[cfg(feature = "diagnostics")]
 pub(crate) static COPY_SPLIT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// [`COPY_SPLIT`]'s regions: the asking of an update, the front's asking made
-/// in advance, the walk, and the move.
+/// in advance, the read and diff of a page (the store with it on the fused
+/// AVX2 path, which cannot be timed apart without a clock per 32-byte chunk),
+/// and the move of a whole page or range.
 #[cfg(feature = "diagnostics")]
 pub(crate) const ASKING: usize = 0;
 #[cfg(feature = "diagnostics")]
@@ -3972,6 +3976,14 @@ pub(crate) fn split_scale(mark: &[u64; 4], threads_us: u64, wall_us: u64) {
 /// after that figure: `total_ms` is the figure and `frames` the frames it is
 /// per. The counters are threads' sums (see [`split_scale`]); what is left is
 /// the copy's lock, the spans' sift and the threads' dispatch.
+///
+/// The third figure is the page that is not wholly new: its read from title
+/// memory and its dword diff, and - in `take` - the store of the differing
+/// dwords, which the AVX2 pass makes chunk by chunk as it compares, so the
+/// store cannot be told apart from the diff without a clock per 32-byte chunk.
+/// The span is timed once and printed as what it is: reading and diffing a
+/// page, the store fused with it. The fourth figure is whole pages and whole
+/// ranges, whose move is timed on its own.
 #[cfg(feature = "diagnostics")]
 pub(crate) fn copy_split_line(total_ms: f64, frames: f64) -> String {
     let [asked, ahead, walked, moved] =
@@ -3982,8 +3994,9 @@ pub(crate) fn copy_split_line(total_ms: f64, frames: f64) -> String {
     }
     let other = (total_ms - asking - walked - moved).max(0.0);
     format!(
-        " (copies: {asking:.1} ms asking the watch, {walked:.1} walking, {moved:.1} moving, {other:.1} \
-         other: the copy's lock, the spans' sift and the threads' dispatch)"
+        " (copies: {asking:.1} ms asking the watch, {walked:.1} ms reading and diffing a page (with the \
+         store, where fused), {moved:.1} ms moving whole pages, {other:.1} other: the copy's lock, the \
+         spans' sift and the threads' dispatch)"
     )
 }
 
@@ -7858,6 +7871,9 @@ impl Shadow {
                     crate::host::upcheck::note(self.id, at - start, &was, held);
                 }
                 #[cfg(feature = "diagnostics")]
+                // (A page that is not wholly new is read, diffed and - the AVX2
+                // pass - stored in one span: the store is not timed apart from
+                // the diff, and the line says so.)
                 split(if whole { MOVING } else { WALKING }, page);
                 send_total += n as u64;
                 at += n;
