@@ -652,3 +652,29 @@ question is now narrow and answerable offline: which buffer/offset do those
 masks apply to in the HairStrand vertex program, and does the console apply them
 there too? A mask on something byte-granular is exactly how strands get pulled
 to the wrong vertex.
+
+### foxhound is the live upstream (and the `and -4` hair lead died)
+
+`readmet3xt-lab/foxhound` (3 298 stars, pushed daily) is **the same codebase**: the
+same `victory-*` crates, the same `VICTORY_*` switches, and it ships `victory.exe`.
+Its history has no common ancestor with ours (565 squashed commits), so a git
+merge is out; porting is file-level. Their `docs/status.md` reports **33.3 ms
+median (30 fps) at 1440p DLSS Quality on a 12 GB RTX**, with copies still
+costing 17–25 ms a frame — the same wall we have at 28–30 ms, but with a card
+time 3–4× smaller than ours (≈15 ms vs our 53–57 ms).
+
+One difference is already visible and is ours, not theirs: our play defaults
+carry `VICTORY_CARD_STEPS=2`, `VICTORY_CARD_ALL=1`, `VICTORY_CARD_CPU_FILE=1`
+from the merged bench set, while upstream's own comment says the card steps are
+"off by default" (`crates/victory-gpu/src/host/card_steps.rs:10`). Those are
+GPU-side work items — steps on the card, card-side compares — and our card is
+the anomaly, so restoring upstream's defaults is the next test.
+
+**Hair: the `and -4` masks are a dead end.** Traced in
+`1df91ec81a678fd0.vertex.main.ll`: the masks apply to `%16 = mul i32 %15, 336`
+plus struct fields (88, 84, 96, 100, 104, 108, 124, 128), i.e. `index * 336 +
+field` on a `ByteAddressBuffer`. 336 and every field are already multiples of 4,
+so `and …, -4` cannot change the address — it is not what displaces strands. The
+remaining hair difference is elsewhere: the strand programs differ in packed-field
+extraction (`and 255`, `lshr/shl 16`) and in how many `legacyF16ToF32` calls they
+make (111 → 107 in `InterpolateStrands`).
