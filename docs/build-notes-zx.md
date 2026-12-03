@@ -849,3 +849,26 @@ The 52 run also rebuilt every pipeline (the shader-opt value is in the cache
 key): `made=2510`, and for a while the overlay said "39 shaders still compiling,
 missing objects" with white blocks over the character — that is the compile
 queue, not corruption.
+
+### The blocks in the bisect screenshots are missing objects, not the pass
+
+A `VICTORY_SHADER_OPT` change rekeys the shader cache, so every step rebuilds the
+whole pipeline set (~3 000 here). While that runs, the overlay says "shaders
+still compiling, missing objects"; and the 10 s give-up limit abandons builds
+under the contention, writing them to `pipelines/gave-up.txt` — which had grown to
+**155 keys, five of them abandoned ten times**, so those draws are dropped for
+good. That is what the black rectangles on the characters are.
+
+Consequences for the bisect, from the reviewer:
+
+- **Hold the blacklist constant.** Clearing it changes how many objects appear,
+  which cannot be told apart from a pass fixing the spikes. The 155 entries were
+  restored from backup so the run matches the clean-35 picture.
+- **Raise the give-up limit for a cold-cache step** (30 s here): otherwise the
+  rebuild's contention blacklists more pipelines and the picture degrades for a
+  reason that has nothing to do with the mask.
+- Judge hair only when the overlay reports nothing compiling and nothing skipped.
+
+Also worth fixing after the bisect: 10 s is too tight while 3 000 pipelines are
+compiled at once, so slow-but-fine builds are abandoned and their objects
+disappear permanently.
