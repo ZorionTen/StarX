@@ -12232,7 +12232,10 @@ impl<'a> Lower<'a> {
                 .find(|i| i.row == attribute.row && i.fp16)
                 .map(|i| {
                     let packs = if i.pack2 {
-                        input_packs(&self.x.native.io, &self.s.inputs)
+                        // The console's whole signature, as `packed_half`'s layout: with a linked mesh
+                        // stage `s.inputs` is pruned to what that stage writes, and partners
+                        // found in it could disagree with the layout (foxhound 465a1e9).
+                        input_packs(&self.x.native.io, &self.x.inputs)
                     } else {
                         Vec::new()
                     };
@@ -12421,7 +12424,10 @@ impl<'a> Lower<'a> {
                 .find(|i| i.row == attribute.row && i.fp16)
                 .map(|i| {
                     let packs = if i.pack2 {
-                        input_packs(&self.x.native.io, &self.s.inputs)
+                        // The console's whole signature, as `packed_half`'s layout: with a linked mesh
+                        // stage `s.inputs` is pruned to what that stage writes, and partners
+                        // found in it could disagree with the layout (foxhound 465a1e9).
+                        input_packs(&self.x.native.io, &self.x.inputs)
                     } else {
                         Vec::new()
                     };

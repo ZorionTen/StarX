@@ -102,6 +102,20 @@ else
     bad "no golden saves: every run starts wherever the last one ended"
 fi
 
+# 4b. Every other launcher must carry the same configuration as the armed one,
+#     or a "normal play" cmd silently drifts from the measured one (the only
+#     difference allowed is what the file names say: the save mirror).
+NORMAL="$GAME/PLAY - keep saves.cmd"
+if [ -f "$NORMAL" ]; then
+    a=$(grep -hE '^(set VICTORY_|ZX\.exe)' "$LAUNCHER" | sed -E 's/VICTORY_SHADER_OPT=[0-9]+/N/' | sort)
+    b=$(grep -hE '^(set VICTORY_|ZX\.exe)' "$NORMAL" | sed -E 's/VICTORY_SHADER_OPT=[0-9]+/N/' | sort)
+    if [ "$a" = "$b" ]; then
+        ok "PLAY - keep saves.cmd carries the same switches"
+    else
+        bad "PLAY - keep saves.cmd differs from the armed launcher: $(diff <(printf '%s\n' "$a") <(printf '%s\n' "$b") | head -3 | tr '\n' ' ')"
+    fi
+fi
+
 # 5. A reviewer pass over the exact launcher that is armed. The stamp is the
 #    launcher's hash, written only after a review; any edit invalidates it, so
 #    "I armed it without a pass" cannot happen silently again.
