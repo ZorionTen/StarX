@@ -82,10 +82,20 @@ pub const BARRIERS: u32 = 256;
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST | WIDE;
-/// The passes that run when nothing says which: every one but [`WIDE`],
-/// which no card has shown a gain for yet (`VICTORY_SHADER_OPT=511` asks
-/// for it).
-pub const DEFAULT: u32 = ALL & !WIDE;
+/// The passes that run when nothing says which: every one but [`WIDE`], which
+/// no card has shown a gain for yet (`VICTORY_SHADER_OPT=511` asks for it), and
+/// but [`REUSE`], which a strand-hair program cannot survive.
+///
+/// With them the strands of every head and beard are drawn as long spikes from
+/// the skull; without them the picture is right (`VICTORY_SHADER_OPT=427`
+/// measured by eye, `447` against it). The merges themselves look sound:
+/// `VICTORY_REUSE_CHECK=1` reported 1 347 reuses, every one from a dominating
+/// block, and every `legacyF16ToF32` merge key-identical at the same type, so
+/// the collapsing of two identical conversions is correct - which leaves the
+/// driver taking the optimised module (831 IR lines against 903) wrongly. Until
+/// that is understood this is a workaround, and it is the default because the
+/// picture comes first; `VICTORY_SHADER_OPT=447` gets the old behaviour back.
+pub const DEFAULT: u32 = ALL & !WIDE & !REUSE;
 
 /// What the instructions a module writes use, of the features a shader
 /// declares by flag (the validator's "flags must match usage").
