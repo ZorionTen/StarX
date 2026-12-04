@@ -65,9 +65,30 @@ diag=no
 case "$exe" in *diag*) diag=yes;; esac
 ok "build: $([ "$diag" = yes ] && echo 'diagnostics (slower: only splits matter)' || echo 'release (numbers comparable)')"
 
-# 2. Every set switch appears once, and every VICTORY_ set is in KEPT.
-dups=$(grep -oE '^set VICTORY_[A-Z0-9_]+=' "$LAUNCHER" | sort | uniq -d)
-[ -z "$dups" ] && ok "no switch set twice" || bad "set twice: $dups"
+# 2. Every pinned switch appears once, and every VICTORY_ set is in KEPT.
+#    A launcher pins a switch two ways: `set VICTORY_X=v` in the environment, which
+#    the sweep keeps only for KEPT names, or `--set VICTORY_X=v` on the launch line,
+#    which is applied after the sweep and therefore beats victory-settings.txt (the
+#    file the F1 menu and the settings panel write). A measured value must be the
+#    --set route: a `set` line loses to the file the panel wrote.
+pinned_names() {
+    { grep -oE '^set "?(VICTORY_[A-Z0-9_]+)=' "$1" | sed -E 's/^set "?//; s/=$//'
+      grep -oE -- '--set "?(VICTORY_[A-Z0-9_]+)=' "$1" | sed -E 's/^--set "?//; s/=$//'
+    } | sort
+}
+# NAME=VALUE for both routes, so two launchers can be compared by what they set,
+# not by where they set it. cmd strips one pair of quotes around a `set` argument
+# and the launcher strips them around a --set value, so they are stripped here too;
+# a quoted value may contain spaces (a path with one), an unquoted one may not.
+pinned_values() {
+    { grep -oE '^set "VICTORY_[A-Z0-9_]+=[^"]*"' "$1" | sed -E 's/^set "//; s/"$//'
+      grep -oE '^set VICTORY_[A-Z0-9_]+=.*$' "$1" | sed -E 's/^set //'
+      grep -oE -- '--set "VICTORY_[A-Z0-9_]+=[^"]*"' "$1" | sed -E 's/^--set "//; s/"$//'
+      grep -oE -- '--set VICTORY_[A-Z0-9_]+=[^ ]*' "$1" | sed -E 's/^--set //'
+    } | sort
+}
+dups=$(pinned_names "$LAUNCHER" | uniq -d)
+[ -z "$dups" ] && ok "no switch pinned twice" || bad "pinned twice: $dups"
 # Only the KEPT list's own body counts. A name that is a SETTINGS key (a tuple
 # in the same file), a menu label or a line of a comment is not kept, and
 # grepping the whole file once said it was: the sweep still cleared the switch
@@ -79,7 +100,7 @@ fi
 missing=()
 while read -r name; do
     grep -qE "^[[:space:]]*\"$name\"," <<<"$kept" || missing+=("$name")
-done < <(grep -oE '^set (VICTORY_[A-Z0-9_]+)=' "$LAUNCHER" | sed 's/^set //; s/=$//')
+done < <(grep -oE '^set "?(VICTORY_[A-Z0-9_]+)=' "$LAUNCHER" | sed -E 's/^set "?//; s/=$//')
 if [ "${#missing[@]}" -eq 0 ] && [ -n "$kept" ]; then
     ok "every switch set is in KEPT"
 else
@@ -104,16 +125,78 @@ fi
 
 # 4b. Every other launcher must carry the same configuration as the armed one,
 #     or a "normal play" cmd silently drifts from the measured one (the only
-#     difference allowed is what the file names say: the save mirror).
+#     difference allowed is what the file names say: the save mirror). The values
+#     count, not the route: the armed launcher pins a measurement's values with
+#     --set (the file cannot override it) where the play launcher uses `set`.
 NORMAL="$GAME/PLAY - keep saves.cmd"
 if [ -f "$NORMAL" ]; then
-    a=$(grep -hE '^(set VICTORY_|ZX\.exe)' "$LAUNCHER" | sed -E 's/VICTORY_SHADER_OPT=[0-9]+/N/' | sort)
-    b=$(grep -hE '^(set VICTORY_|ZX\.exe)' "$NORMAL" | sed -E 's/VICTORY_SHADER_OPT=[0-9]+/N/' | sort)
+    # An empty TEXTURE_ROOM_PERCENT and an explicit 90 are the same picture: resource.rs
+    # parses an unparsable/empty value to None -> 90, so the armed launcher may pin 90
+    # where the play launcher leaves the switch empty ("unset" on the environment route).
+    norm() { sed -E -e 's/VICTORY_SHADER_OPT=[0-9]+/VICTORY_SHADER_OPT=N/' -e 's/VICTORY_TEXTURE_ROOM_PERCENT=$/VICTORY_TEXTURE_ROOM_PERCENT=90/'; }
+    a=$(pinned_values "$LAUNCHER" | norm)
+    b=$(pinned_values "$NORMAL" | norm)
     if [ "$a" = "$b" ]; then
         ok "PLAY - keep saves.cmd carries the same switches"
     else
         bad "PLAY - keep saves.cmd differs from the armed launcher: $(diff <(printf '%s\n' "$a") <(printf '%s\n' "$b") | head -3 | tr '\n' ' ')"
     fi
+fi
+
+# 4c. The picture a code-A/B run is measured under. It cannot be pinned with
+#     --set VICTORY_MENU_*: play.rs re-derives those from victory-settings.txt
+#     after --set, so the file the F1 menu and the panel write decides. The file
+#     is checked against scripts/zx-bench-picture.txt (NAME=VALUE must equal the
+#     file's last value, !NAME must be absent), one mismatch per line.
+PICTURE="$REPO/scripts/zx-bench-picture.txt"
+SETTINGS="$VICTORY/victory-settings.txt"
+if [ ! -f "$PICTURE" ]; then
+    bad "no $PICTURE: the measurement's picture settings are stated nowhere"
+elif [ ! -f "$SETTINGS" ]; then
+    bad "no $SETTINGS: a measurement would run on the engine's defaults"
+else
+    declare -A last_value=() named=()
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%$'\r'}
+        case "$line" in ''|'#'*) continue;; esac
+        key=${line%%=*}
+        case "$line" in *=*) value=${line#*=};; *) value=;; esac
+        key=${key#"${key%%[![:space:]]*}"}; key=${key%"${key##*[![:space:]]}"}
+        value=${value%"${value##*[![:space:]]}"}
+        [ -n "$key" ] || continue
+        last_value[$key]=$value
+        named[$key]=1
+    done <"$SETTINGS"
+    mismatch=0
+    while IFS= read -r rule || [ -n "$rule" ]; do
+        rule=${rule%$'\r'}
+        case "$rule" in ''|'#'*) continue;; esac
+        rule=${rule%"${rule##*[![:space:]]}"}
+        case "$rule" in
+        '!'*)
+            key=${rule#!}
+            if [ -n "${named[$key]:-}" ]; then
+                bad "the panel's file names $key (a measurement must not run under it)"
+                mismatch=$((mismatch + 1))
+            fi
+            ;;
+        *=*)
+            key=${rule%%=*}; want=${rule#*=}
+            if [ -z "${named[$key]:-}" ]; then
+                bad "$key is $want but the file does not name it"
+                mismatch=$((mismatch + 1))
+            elif [ "${last_value[$key]}" != "$want" ]; then
+                bad "$key is $want but the file has ${last_value[$key]}"
+                mismatch=$((mismatch + 1))
+            fi
+            ;;
+        *)
+            bad "rule '$rule' is neither NAME=VALUE nor !NAME (fix scripts/zx-bench-picture.txt)"
+            mismatch=$((mismatch + 1))
+            ;;
+        esac
+    done <"$PICTURE"
+    [ "$mismatch" -eq 0 ] && ok "measurement picture settings match scripts/zx-bench-picture.txt"
 fi
 
 # 5. A reviewer pass over the exact launcher that is armed. The stamp is the
