@@ -50,13 +50,22 @@ canvas span of one sprite and the minimum x over every emitted shape's bounds. I
 composed movie passes `--size`, the key box ladders 54 -> 50 -> 46 and then the badge
 36 -> 32, printing each attempt's size.
 
+`--both-diagonal` is `--both` on the row's full width. The badge's box is the slot's
+upper-left corner (x 0..48, top edge at y 2) and the key art's box its lower-right (60x60,
+bottom edge at y 62, right edge 2 units before the text column at x 114), so the two only
+compete along x and each is 1.33x and 1.11x the `--both-wide` box. Nothing is drawn at
+negative x and nothing reaches the neighbouring prompt's text. If the composed movie
+passes `--size`, the key box ladders 60 -> 56 -> 52 and then the badge 48 -> 44, then the
+shoulder letters and centre dots drop, printing each attempt's size.
+
 The result is written next to its input and is the user's own derived file; it never
 belongs in the repository (it carries the retail movie's AS3 bytecode).
 
 Usage:
     python -I tools/gfx_input_icons.py <data.rpf> <out.gfx> --font <BarlowCondensed-SemiBold.ttf>
                                        [--offset 293433344] [--size 28148]
-                                       [--bindings <bindings.ini>] [--both | --both-wide]
+                                       [--bindings <bindings.ini>]
+                                       [--both | --both-wide | --both-diagonal]
 
 `--font` is a copy of your own: Barlow Condensed SemiBold (SIL Open Font License), not in
 this repository. Any font that has the letters, digits and words used below works; the
@@ -969,14 +978,34 @@ WIDE_KEY_X = 40.0      # key art box, canvas px: x 40..94
 WIDE_KEY_W = 54.0
 WIDE_TARGET = RETAIL_SIZE - 256   # 27892: under the stream, with room to spare
 
+# --both-diagonal: the badge takes the slot's upper-left corner and the key art the
+# lower-right one, so the two no longer have to fit side by side inside 64 units. The
+# spare units after the slot run to x 114, where the next prompt's text begins, and the
+# 33 before it belong to the previous prompt's text, so x 0 is the left edge either way.
+DIAG_TEXT_X = CANVAS + SLOT_AFTER   # 114: the next prompt's text begins here
+DIAG_GAP = 4.0         # clear canvas px between the badge box and the key box
+DIAG_MARGIN = 2.0      # clear canvas px before the text column, and above/below the art
+DIAG_BADGE_W = 48.0    # badge box, canvas px: x 0..48, top edge at DIAG_MARGIN
+DIAG_KEY_W = 60.0      # key art box, canvas px
+DIAG_KEY_H = 60.0      # the canvas is 64 tall; DIAG_MARGIN clear above and below
+DIAG_TARGET = RETAIL_SIZE - 256   # 27892, the same reserve as --both-wide
+KEY_CY = SOURCE_H / 2 * K         # 32: the canvas y fit_layers centres art on
 
-def badge_wide(layers, width=WIDE_BADGE_W, dx=WIDE_BADGE_DX):
+
+def badge_wide(layers, width=WIDE_BADGE_W, dx=WIDE_BADGE_DX, cy=BADGE_CY):
     """Re-author a --both badge `width` wide: letters, stroke widths, ring radii and
-    mark sizes all scale with the box, and the box's left edge lands on `dx`."""
+    mark sizes all scale with the box, and the box's left edge lands on `dx`. `cy` is
+    the canvas y the badge's centre (BADGE_CY in the --both box) is moved to."""
     f = width / BADGE_W
     return [(fill, (line[0] * f, line[1]) if line else None,
-             transform(contours, f, f, -BADGE_X * f + dx, BADGE_CY * (1 - f)))
+             transform(contours, f, f, -BADGE_X * f + dx,
+                       BADGE_CY * (1 - f) + (cy - BADGE_CY)))
             for fill, line, contours in layers]
+
+
+def shift_y(layers, dy):
+    """Move a layer set by `dy` in its own units (canvas px / K, for fitted art)."""
+    return [(fill, line, transform(contours, 1, 1, 0, dy)) for fill, line, contours in layers]
 
 
 def canvas_layers(layers):
@@ -1095,7 +1124,7 @@ def art_key(layers):
 
 
 def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots=True,
-          wide=False, badge_w=WIDE_BADGE_W, badge_dx=WIDE_BADGE_DX):
+          wide=False, badge_w=WIDE_BADGE_W, badge_dx=WIDE_BADGE_DX, diag=False):
     """Compose the movie; returns (unpadded movie, rows, notes, shared shape count,
     spans, bounds).
 
@@ -1103,6 +1132,8 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
     pad. `both` draws the pad badge beside the key art and shares every identical shape
     between sprites; `box`, `letters` and `dots` are the --both fallbacks. `wide` is the
     --both-wide layout: badge x 0..`badge_w`, key art x WIDE_KEY_X.. at `box` wide.
+    `diag` is the --both-diagonal layout: badge x 0..`badge_w` near the slot's top edge,
+    key art bottom-aligned in the canvas and ending DIAG_MARGIN before DIAG_TEXT_X.
     `spans` maps glyph -> (badge x0, badge x1, key x0, key x1) in canvas px, and `bounds`
     is (min x, max x, shapes) over every emitted shape.
     """
@@ -1149,13 +1180,21 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
             badge, kind = badge_layers(font, n, letters, dots)
             if wide:
                 badge = badge_wide(badge, badge_w, badge_dx)
-            key_x = WIDE_KEY_X if wide else KEY_X
+            key, (x0, y0, x1, y1) = fit_layers(layers, box, DIAG_KEY_H if diag else KEY_H)
+            if diag:
+                kw = (x1 - x0) * K
+                kh = (y1 - y0) * K
+                key_x = DIAG_TEXT_X - DIAG_MARGIN - kw
+                bw = min(badge_w, key_x - DIAG_GAP)
+                badge = badge_wide(badge, bw, badge_dx, cy=DIAG_MARGIN + bw / 2)
+                key = shift_y(key, ((CANVAS - DIAG_MARGIN - kh / 2) - KEY_CY) / K)
+            else:
+                key_x = WIDE_KEY_X if wide else KEY_X
             bid = shape_id(canvas_layers(badge), K, 0.0)
-            key, (x0, y0, x1, y1) = fit_layers(layers, box, KEY_H)
             kid = shape_id(key, K, key_x - x0 * K)
             art[cid] = tag(39, struct.pack("<HH", cid, sprite_header[cid])
                            + place(1, bid) + place(2, kid) + tag(0, b""))
-            if wide:
+            if wide or diag:
                 bx0, by0, bx1, by1 = layer_bounds(badge)
                 spans[n] = (bx0, bx1, key_x, key_x + (x1 - x0) * K)
             rows.append((n, pad, label, int(round((x1 - x0) * K)),
@@ -1204,6 +1243,9 @@ def main(argv):
     ap.add_argument("--both-wide", action="store_true",
                     help="pad badge and key art side by side, at the size the prompt row "
                          "can take (badge x 0..36, key art x 40..94)")
+    ap.add_argument("--both-diagonal", action="store_true",
+                    help="pad badge in the slot's upper-left, key art in the lower-right "
+                         "(badge x 0..48, key art 60x60 ending 2 units before x 114)")
     a = ap.parse_args(argv)
     if a.carved:
         retail = open(a.rpf, "rb").read()
@@ -1216,6 +1258,7 @@ def main(argv):
     font = Font(a.font)
     bindings = parse_bindings(a.bindings) if a.bindings else None
     wide = a.both_wide
+    diag = a.both_diagonal
     if a.both:
         steps = [("key art box %gx%g" % (w, KEY_H), dict(box=w)) for w in
                  (KEY_W, KEY_W - 2, KEY_W - 4)]
@@ -1225,6 +1268,22 @@ def main(argv):
             movie, rows, notes, nshapes, spans, bounds = build(retail, font, bindings, True, **opts)
             print("%s: %d bytes" % (label, len(movie)))
             if len(movie) <= BOTH_TARGET:
+                break
+    elif diag:
+        steps = [(DIAG_KEY_W, DIAG_BADGE_W), (DIAG_KEY_W - 4, DIAG_BADGE_W),
+                 (DIAG_KEY_W - 8, DIAG_BADGE_W), (DIAG_KEY_W - 8, DIAG_BADGE_W - 4)]
+        steps.append((DIAG_KEY_W - 8, DIAG_BADGE_W - 4, False))
+        steps.append((DIAG_KEY_W - 8, DIAG_BADGE_W - 4, False, False))
+        for kw, bw, *flags in steps:
+            letters = flags[0] if flags else True
+            dots = flags[1] if len(flags) > 1 else True
+            movie, rows, notes, nshapes, spans, bounds = build(
+                retail, font, bindings, True, box=kw, letters=letters, dots=dots,
+                diag=True, badge_w=bw)
+            print("mode=both-diagonal key art box %gx%g badge %g wide%s%s: %d bytes"
+                  % (kw, DIAG_KEY_H, bw, "" if letters else " (no shoulder letters)",
+                     "" if dots else " (no centre dots)", len(movie)))
+            if len(movie) <= DIAG_TARGET:
                 break
     elif wide:
         steps = [(WIDE_KEY_W, WIDE_BADGE_W), (WIDE_KEY_W - 4, WIDE_BADGE_W),
@@ -1246,12 +1305,12 @@ def main(argv):
         movie, rows, notes, nshapes, spans, bounds = build(retail, font, bindings, False)
     for note in notes:
         print(note)
-    if bindings is not None or a.both or wide:
+    if bindings is not None or a.both or wide or diag:
         for n, pad, key, w, h, badge in sorted(rows):
             print("n=%d pad=%s key=%s key_art=%dx%d badge=%s" % (n, pad, key, w, h, badge))
-    if a.both or wide:
+    if a.both or wide or diag:
         print("shared shapes: %d" % nshapes)
-    if wide:
+    if wide or diag:
         rep = min(sorted(spans), key=lambda k: (round(spans[k][0], 2), -(spans[k][3] - spans[k][2])))
         bx0, bx1, kx0, kx1 = spans[rep]
         print("span (n=%d): badge %.2f..%.2f key art %.2f..%.2f union %.2f..%.2f"
@@ -1261,7 +1320,8 @@ def main(argv):
     unpadded = len(movie)
     total = unpadded
     print("unpadded content: %d of %d%s"
-          % (unpadded, a.size, " (mode=both-wide)" if wide else ""))
+          % (unpadded, a.size,
+             " (mode=both-diagonal)" if diag else " (mode=both-wide)" if wide else ""))
     if a.size is not None:
         if total > a.size:
             raise SystemExit("movie is %d bytes, more than the %d the title reads"

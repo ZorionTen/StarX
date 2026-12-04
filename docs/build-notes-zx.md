@@ -435,6 +435,35 @@ Regenerate (default = keyboard only, `--both` = both, always add `--bindings`):
 Kept for a one-file revert: `input_icons_kbm.prev.gfx` (before this change, wrong labels),
 `input_icons_kbm.kbdonly.gfx` (correct labels, keyboard only).
 
+## Prompts: why they cannot resize themselves, and the diagonal tile (2026-12-04 22:10)
+
+The prompt icons are not a texture atlas but a **static Scaleform movie** (GFX v42,
+28148 bytes, `data.rpf@293433344`). Each exported sprite draws its art at geometry baked
+into the movie: a 64-unit slot per prompt, a row that leaves 33 units before a slot and
+50 after it, and the prompt's text after the spare units (x 114 for this layout). The
+layer's `VICTORY_REPLACE_STREAMS` reads the replacement **once at boot** (`dstorage.rs`,
+`LazyLock` + `served`) and serves those bytes for that stream, so nothing can resize or
+swap icons at runtime — not with this hook, and not by editing the atlas, because the
+drawn size is a placement matrix in the movie, not the artwork's pixels. Anything that
+changes per device or per label has to be composed at build time.
+
+So the composite is sized at build time instead. `tools/gfx_input_icons.py
+--both-diagonal` puts the pad badge in the slot's upper-left (48×48 at x 0..48, y 2) and
+the key art in its lower-right (60×60, right edge 2 units before the text column at
+x 114), instead of the two sharing 64 units side by side. Measured on the emitted
+`DefineShape3` bounds:
+
+| layout | badge | key art | span | clear of text |
+|---|---|---|---|---|
+| `--both` | 26×26 | 34×34 | 1..63 | 51 u |
+| `--both-wide` | 36×36 | 54×54 | 0..94 | 20 u |
+| `--both-diagonal` | 48×48 | 60×60 | 0..112 | 2 u |
+
+All three fit the 28148-byte stream (24092 unpadded for the diagonal, 4056 spare), so
+the cap is not what limits the size — the 64-unit height and the text column are.
+Deployed as `%LOCALAPPDATA%\victory\input_icons_kbm.gfx` (the previous file kept as
+`input_icons_kbm.bothwide-prev.gfx`).
+
 ## 2026-12-02: the merge, and the hair
 
 Merged `upstream/main` (550 commits, 16 files of conflicts) into the ZX fork. It is
