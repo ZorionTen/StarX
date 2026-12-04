@@ -26,6 +26,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Reflection;
 using System.Text;
@@ -504,14 +505,50 @@ namespace StarX.Launcher
         public static readonly string SettingsPath = Path.Combine(VictoryHome, "victory-settings.txt");
         public static readonly string IniPath = Path.Combine(VictoryHome, "panel.ini");
 
+        /// <summary>The settings folder as the footer names it: %LOCALAPPDATA%\victory when
+        /// that is where they go, the folder itself (no file name) when VICTORY_HOME moved
+        /// them somewhere else.</summary>
+        public static readonly string SettingsFolderLabel = ResolveSettingsFolderLabel();
+
         static string ResolveVictoryHome()
         {
             // The layer itself honours VICTORY_HOME (play.rs, home()); the panel follows it, so a
             // test folder can hold both sides' files without touching the real ones.
             string named = Environment.GetEnvironmentVariable("VICTORY_HOME");
             if (!string.IsNullOrEmpty(named)) return named;
+            return DefaultVictoryHome();
+        }
+
+        static string ResolveSettingsFolderLabel()
+        {
+            string named = Environment.GetEnvironmentVariable("VICTORY_HOME");
+            if (!string.IsNullOrEmpty(named) && !SameFolder(named, DefaultVictoryHome()))
+            {
+                return named;
+            }
+            return @"%LOCALAPPDATA%\victory";
+        }
+
+        static string DefaultVictoryHome()
+        {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             return Path.Combine(local, "victory");
+        }
+
+        static bool SameFolder(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return false;
+            try
+            {
+                char[] trim = { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar };
+                a = Path.GetFullPath(a).TrimEnd(trim);
+                b = Path.GetFullPath(b).TrimEnd(trim);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
         // -- reading the settings file ------------------------------------------------------
@@ -1235,25 +1272,77 @@ namespace StarX.Launcher
     }
 
     // --------------------------------------------------------------------------------------
-    // The theme: black, white and blue; the controls that paint their own edges.
+    // The look: black, white and blue. The palette, the rounded shapes and the typefaces;
+    // every control below paints its own pixels, so none of Windows' white chrome shows.
     // --------------------------------------------------------------------------------------
     static class Theme
     {
-        public static readonly Color Window = Color.FromArgb(0x07, 0x09, 0x0C);
-        public static readonly Color Panel = Color.FromArgb(0x0C, 0x10, 0x16);
-        public static readonly Color Input = Color.FromArgb(0x0A, 0x0E, 0x13);
-        public static readonly Color Text = Color.FromArgb(0xE6, 0xEE, 0xF7);
-        public static readonly Color Muted = Color.FromArgb(0x7F, 0x93, 0xA8);
-        public static readonly Color Accent = Color.FromArgb(0x22, 0xB8, 0xFF);
-        public static readonly Color Glow = Color.FromArgb(0x0E, 0x4A, 0x6B);
-        public static readonly Color GlowFar = Color.FromArgb(0x0A, 0x2C, 0x40);
-        public static readonly Color Selection = Color.FromArgb(0x12, 0x28, 0x3A);
-        public static readonly Color Pressed = Color.FromArgb(0x0A, 0x1A, 0x26);
-        public static readonly Color DisabledText = Color.FromArgb(0x41, 0x52, 0x5F);
-        public static readonly Color DimBorder = Color.FromArgb(0x1A, 0x3A, 0x50);
-        public static readonly Color Preview = Color.FromArgb(0x05, 0x07, 0x0A);
-        public static readonly Color PreviewText = Color.FromArgb(0x9F, 0xD8, 0xFF);
-        public static readonly Color ErrorBack = Color.FromArgb(0x0A, 0x2A, 0x3A);
+        public static readonly Color BgDeep = C(0x04, 0x07, 0x0B);
+        public static readonly Color BgMid = C(0x0A, 0x14, 0x1E);
+        public static readonly Color BgLow = C(0x06, 0x0C, 0x12);
+        public static readonly Color CardTop = C(0x0C, 0x17, 0x22);
+        public static readonly Color CardBottom = C(0x08, 0x0F, 0x17);
+        public static readonly Color CardBorder = C(0x16, 0x32, 0x4A);
+        public static readonly Color Text = C(0xED, 0xF3, 0xFA);
+        public static readonly Color Muted = C(0x8A, 0xA0, 0xB6);
+        public static readonly Color Accent = C(0x22, 0xB8, 0xFF);
+        public static readonly Color AccentDeep = C(0x0E, 0x6F, 0xA8);
+        public static readonly Color AccentLight = C(0x7F, 0xD4, 0xFF);
+        public static readonly Color Selection = C(0x10, 0x28, 0x3C);
+        public static readonly Color SelectionHover = C(0x14, 0x32, 0x4A);
+        public static readonly Color Input = C(0x0A, 0x12, 0x19);
+        public static readonly Color InputBorder = C(0x1B, 0x3A, 0x52);
+        public static readonly Color Disabled = C(0x44, 0x57, 0x6B);
+        public static readonly Color HeaderTop = C(0x05, 0x0A, 0x10);
+        public static readonly Color HeaderBottom = C(0x0A, 0x16, 0x22);
+        public static readonly Color PreviewText = C(0x9F, 0xD8, 0xFF);
+        public static readonly Color Glow = Color.FromArgb(90, 0x0B, 0x3A, 0x57);
+        public static readonly Color RowLine = C(0x0F, 0x20, 0x2E);
+
+        static Color C(int r, int g, int b)
+        {
+            return Color.FromArgb(r, g, b);
+        }
+
+        /// <summary>The window's own gradient at a given y, so a control that must fill its
+        /// square corners (a Button cannot be transparent) can blend in exactly.</summary>
+        public static Color BackgroundAt(int y, int height)
+        {
+            if (height <= 0) return BgDeep;
+            float t = Math.Max(0F, Math.Min(1F, y / (float)height));
+            if (t <= 0.55F) return Blend(BgDeep, BgMid, t / 0.55F);
+            return Blend(BgMid, BgLow, (t - 0.55F) / 0.45F);
+        }
+
+        public static Color Blend(Color a, Color b, float t)
+        {
+            t = Math.Max(0F, Math.Min(1F, t));
+            return Color.FromArgb(
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        public static Color Lighten(Color color, float amount)
+        {
+            return Color.FromArgb(
+                Math.Min(255, (int)Math.Round(color.R + (255 - color.R) * amount)),
+                Math.Min(255, (int)Math.Round(color.G + (255 - color.G) * amount)),
+                Math.Min(255, (int)Math.Round(color.B + (255 - color.B) * amount)));
+        }
+
+        public static Color Darken(Color color, float amount)
+        {
+            return Color.FromArgb(
+                Math.Max(0, (int)Math.Round(color.R * (1F - amount))),
+                Math.Max(0, (int)Math.Round(color.G * (1F - amount))),
+                Math.Max(0, (int)Math.Round(color.B * (1F - amount))));
+        }
+
+        public static int ColorRef(Color color)
+        {
+            return color.R | (color.G << 8) | (color.B << 16);
+        }
 
         /// <summary>The caption look: uppercase with a thin space between the letters.</summary>
         public static string Tracked(string text)
@@ -1268,6 +1357,101 @@ namespace StarX.Launcher
             return spaced.ToString();
         }
 
+        /// <summary>A rounded rectangle path. The radius is the corner radius in pixels.</summary>
+        public static GraphicsPath Round(RectangleF bounds, float radius)
+        {
+            float d = Math.Min(radius * 2F, Math.Min(bounds.Width, bounds.Height));
+            if (d < 0.5F) d = 0.5F;
+            GraphicsPath path = new GraphicsPath();
+            path.AddArc(bounds.X, bounds.Y, d, d, 180F, 90F);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270F, 90F);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0F, 90F);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90F, 90F);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static void Fill(Graphics g, GraphicsPath path, Color color)
+        {
+            using (SolidBrush brush = new SolidBrush(color)) g.FillPath(brush, path);
+        }
+
+        public static void FillRect(Graphics g, RectangleF bounds, float radius, Color color)
+        {
+            using (GraphicsPath path = Round(bounds, radius))
+            using (SolidBrush brush = new SolidBrush(color)) g.FillPath(brush, path);
+        }
+
+        public static void Stroke(Graphics g, GraphicsPath path, Color color, float width)
+        {
+            using (Pen pen = new Pen(color, width))
+            {
+                pen.LineJoin = LineJoin.Round;
+                g.DrawPath(pen, path);
+            }
+        }
+
+        /// <summary>Long single tokens (a path, a command line) have no spaces for
+        /// TextRenderer to break on: measure, then break at the last separator that fits.</summary>
+        public static string WrapMono(string text, Font font, int width)
+        {
+            if (string.IsNullOrEmpty(text) || width < 10) return text;
+            string[] lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+            StringBuilder wrapped = new StringBuilder();
+            bool wroteLine = false;
+            foreach (string raw in lines)
+            {
+                if (wroteLine) wrapped.Append("\r\n");
+                wroteLine = true;
+                string rest = raw;
+                bool first = true;
+                while (rest.Length > 0)
+                {
+                    if (!first) wrapped.Append("\r\n");
+                    first = false;
+                    if (Measure(rest, font) <= width)
+                    {
+                        wrapped.Append(rest);
+                        break;
+                    }
+                    int fit = rest.Length - 1;
+                    while (fit > 0 && Measure(rest.Substring(0, fit), font) > width) fit--;
+                    if (fit < 1) fit = 1;
+                    int cut = -1;
+                    for (int i = fit; i > Math.Max(0, fit / 2); i--)
+                    {
+                        char c = rest[i - 1];
+                        if (c == '\\' || c == '/' || c == ' ' || c == '&') { cut = i; break; }
+                    }
+                    if (cut < 1) cut = fit;
+                    wrapped.Append(rest.Substring(0, cut).TrimEnd());
+                    rest = rest.Substring(cut).TrimStart();
+                }
+            }
+            return wrapped.ToString();
+        }
+
+        public static int Measure(string text, Font font)
+        {
+            return TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding).Width;
+        }
+
+        public static string ForHumans(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return path;
+            try
+            {
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                if (!string.IsNullOrEmpty(home) &&
+                    path.StartsWith(home, StringComparison.OrdinalIgnoreCase))
+                {
+                    return "%LOCALAPPDATA%" + path.Substring(home.Length);
+                }
+            }
+            catch (Exception) { }
+            return path;
+        }
+
         /// <summary>A 32x32 icon drawn in memory: a blue X, no file beside the exe.</summary>
         public static Icon MakeIcon()
         {
@@ -1275,7 +1459,7 @@ namespace StarX.Launcher
             {
                 using (Graphics g = Graphics.FromImage(bitmap))
                 {
-                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.Clear(Color.Transparent);
                     using (SolidBrush glow = new SolidBrush(Color.FromArgb(70, Accent)))
                     {
@@ -1283,8 +1467,8 @@ namespace StarX.Launcher
                     }
                     using (Pen pen = new Pen(Accent, 3F))
                     {
-                        pen.StartCap = System.Drawing.Drawing2D.LineCap.Round;
-                        pen.EndCap = System.Drawing.Drawing2D.LineCap.Round;
+                        pen.StartCap = LineCap.Round;
+                        pen.EndCap = LineCap.Round;
                         g.DrawLine(pen, 8, 8, 24, 24);
                         g.DrawLine(pen, 24, 8, 8, 24);
                     }
@@ -1308,63 +1492,206 @@ namespace StarX.Launcher
         static extern bool DestroyIcon(IntPtr handle);
     }
 
-    /// <summary>A panel with a 1px neon edge and, when asked, a two-ring glow just outside
-    /// it. Only the painting changes: it still hosts children like any Panel.</summary>
-    sealed class NeonPanel : Panel
+    /// <summary>The faces the window uses: Segoe UI, with Segoe UI Semibold for headings
+    /// when the machine has it. No font file is shipped.</summary>
+    sealed class UiFonts : IDisposable
     {
-        public string Caption;
-        public Color BorderColor = Theme.Accent;
-        public Color CaptionColor = Theme.Accent;
-        public bool Glow;
-        public Font CaptionFont;
+        public readonly Font Body;
+        public readonly Font Label;
+        public readonly Font Note;
+        public readonly Font Hint;
+        public readonly Font CardTitle;
+        public readonly Font Hero;
+        public readonly Font Play;
+        public readonly Font Chip;
+        public readonly Font Link;
+        public readonly Font Brand;
+        public readonly Font Micro;
+        public readonly Font Mono;
 
-        public NeonPanel()
+        static FontFamily _semibold;
+
+        public UiFonts()
         {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
-                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            DoubleBuffered = true;
-            BackColor = Theme.Panel;
-            ForeColor = Theme.Text;
+            Body = Make(9F, FontStyle.Regular, false);
+            Label = Make(9.5F, FontStyle.Bold, true);
+            Note = Make(8.5F, FontStyle.Regular, false);
+            Hint = Make(9F, FontStyle.Italic, false);
+            CardTitle = Make(11F, FontStyle.Bold, true);
+            Hero = Make(20F, FontStyle.Bold, true);
+            Play = Make(12F, FontStyle.Bold, false);
+            Chip = Make(9F, FontStyle.Bold, true);
+            Link = Make(9F, FontStyle.Regular, false);
+            Brand = Make(12F, FontStyle.Bold, false);
+            Micro = Make(8F, FontStyle.Regular, false);
+            try
+            {
+                Mono = new Font("Consolas", 9F, FontStyle.Regular, GraphicsUnit.Point);
+            }
+            catch (Exception)
+            {
+                Mono = new Font(FontFamily.GenericMonospace, 9F, FontStyle.Regular, GraphicsUnit.Point);
+            }
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        static Font Make(float size, FontStyle style, bool semibold)
         {
-            base.OnPaint(e);
-            int inset = Glow ? 2 : 0;
-            if (Glow)
+            try
             {
-                using (Pen far = new Pen(Theme.GlowFar))
+                if (semibold)
                 {
-                    e.Graphics.DrawRectangle(far, 0, 0, Width - 1, Height - 1);
+                    if (_semibold == null)
+                    {
+                        foreach (FontFamily family in FontFamily.Families)
+                        {
+                            if (string.Equals(family.Name, "Segoe UI Semibold", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _semibold = family;
+                                break;
+                            }
+                        }
+                        if (_semibold == null) _semibold = FontFamily.GenericSansSerif;
+                    }
+                    return new Font(_semibold, size, FontStyle.Regular, GraphicsUnit.Point);
                 }
-                using (Pen glow = new Pen(Theme.Glow))
-                {
-                    e.Graphics.DrawRectangle(glow, 1, 1, Width - 3, Height - 3);
-                }
+                return new Font("Segoe UI", size, style, GraphicsUnit.Point);
             }
-            if (Width > inset * 2 && Height > inset * 2)
+            catch (Exception)
             {
-                using (Pen border = new Pen(BorderColor))
-                {
-                    e.Graphics.DrawRectangle(border, inset, inset,
-                        Width - 1 - inset * 2, Height - 1 - inset * 2);
-                }
+                try { return new Font("Segoe UI", size, style, GraphicsUnit.Point); }
+                catch (Exception) { return new Font(SystemFonts.MessageBoxFont.FontFamily, size, style, GraphicsUnit.Point); }
             }
-            if (!string.IsNullOrEmpty(Caption))
+        }
+
+        public void Dispose()
+        {
+            Font[] all = new Font[] { Body, Label, Note, Hint, CardTitle, Hero, Play, Chip, Link, Brand, Micro, Mono };
+            foreach (Font font in all)
             {
-                Font font = CaptionFont ?? Font;
-                TextRenderer.DrawText(e.Graphics, Theme.Tracked(Caption), font,
-                    new Rectangle(Padding.Left, 4, Math.Max(0, Width - Padding.Horizontal), font.Height + 2),
-                    CaptionColor,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                try { font.Dispose(); }
+                catch (Exception) { }
             }
         }
     }
 
-    /// <summary>A flat button that paints its own fill, 1px blue edge and centred text:
-    /// fill lightens on hover, darkens when pressed, and the edge brightens on focus.</summary>
+    /// <summary>A section card: a rounded 10px panel with a vertical gradient, one hairline
+    /// border, a tracked title and an accent bar. Its rows are painted by SectionCard and its
+    /// combos sit on the same gradient, so nothing rectangular shows through.</summary>
+    class NeonPanel : Panel
+    {
+        public string Title;
+        public string Hint;
+        public UiFonts Type;
+        public int Radius = 10;
+
+        public int ContentTop { get; private set; }
+        int _titleH;
+        int _titleBottom;
+        int _barY;
+        int _hintTop;
+        int _hintH;
+
+        public NeonPanel()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+            ForeColor = Theme.Text;
+            Margin = new Padding(0);
+        }
+
+        public Color CardColorAt(int y)
+        {
+            float t = Height <= 0 ? 0F : Math.Max(0F, Math.Min(1F, y / (float)Height));
+            return Theme.Blend(Theme.CardTop, Theme.CardBottom, t);
+        }
+
+        protected void Chrome(int width)
+        {
+            int wrap = Math.Max(20, width - 36);
+            string title = string.IsNullOrEmpty(Title) ? "Ag" : Theme.Tracked(Title);
+            _titleH = Type == null
+                ? 0
+                : TextRenderer.MeasureText(title, Type.CardTitle, new Size(wrap, 2000),
+                    TextFormatFlags.NoPadding).Height;
+            _titleBottom = 14 + _titleH;
+            _barY = _titleBottom + 6;
+            _hintTop = _barY + 8;
+            _hintH = 0;
+            if (Type != null && !string.IsNullOrEmpty(Hint))
+            {
+                _hintH = TextRenderer.MeasureText(Hint, Type.Hint, new Size(wrap, 4000),
+                    TextFormatFlags.WordBreak | TextFormatFlags.NoPadding).Height;
+                ContentTop = _hintTop + _hintH + 22;
+            }
+            else
+            {
+                ContentTop = _titleBottom + 20;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            Chrome(Width);
+
+            RectangleF fill = new RectangleF(0F, 0F, Width, Height);
+            using (GraphicsPath path = Theme.Round(fill, Radius))
+            {
+                using (LinearGradientBrush brush = new LinearGradientBrush(
+                    new RectangleF(0F, 0F, Math.Max(1, Width), Math.Max(1, Height)),
+                    Theme.CardTop, Theme.CardBottom, 90F))
+                {
+                    g.FillPath(brush, path);
+                }
+            }
+            using (GraphicsPath edge = Theme.Round(new RectangleF(0.5F, 0.5F, Math.Max(1F, Width - 1F), Math.Max(1F, Height - 1F)), Radius))
+            {
+                Theme.Stroke(g, edge, Theme.CardBorder, 1F);
+            }
+
+            if (Type == null || string.IsNullOrEmpty(Title)) return;
+            Rectangle titleRect = new Rectangle(18, 14, Math.Max(0, Width - 36), _titleH);
+            TextRenderer.DrawText(g, Theme.Tracked(Title), Type.CardTitle, titleRect, Theme.Accent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+            using (SolidBrush bar = new SolidBrush(Theme.Accent))
+            {
+                g.FillRectangle(bar, 18, _barY, 40, 2);
+            }
+            if (!string.IsNullOrEmpty(Hint))
+            {
+                Rectangle hintRect = new Rectangle(18, _hintTop, Math.Max(0, Width - 36), _hintH);
+                TextRenderer.DrawText(g, Hint, Type.Hint, hintRect, Theme.Muted,
+                    TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak |
+                    TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping);
+            }
+        }
+    }
+
+    enum NeonButtonKind
+    {
+        Primary,
+        Outline,
+        Chip
+    }
+
+    /// <summary>A flat button that paints its own rounded fill, border and text: a gradient
+    /// primary, an outlined secondary or a pill chip. The square client corners are filled
+    /// with the window gradient at the button's own y, so no box shows around the curve.</summary>
     sealed class NeonButton : Button
     {
+        public NeonButtonKind Kind = NeonButtonKind.Outline;
+        public UiFonts Type;
+        public Color SurroundColor = Theme.BgLow;
+        public bool Selected;
+        public int GlowPad;
+        public bool Glow;
+
         bool _hover;
         bool _pressed;
 
@@ -1373,13 +1700,12 @@ namespace StarX.Launcher
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                      ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             FlatStyle = FlatStyle.Flat;
-            FlatAppearance.BorderSize = 1;
-            FlatAppearance.BorderColor = Theme.Accent;
-            FlatAppearance.MouseOverBackColor = Theme.Selection;
-            FlatAppearance.MouseDownBackColor = Theme.Pressed;
-            BackColor = Theme.Panel;
+            FlatAppearance.BorderSize = 0;
+            UseVisualStyleBackColor = false;
+            BackColor = Theme.BgLow;
             ForeColor = Theme.Text;
             DoubleBuffered = true;
+            TabStop = true;
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -1431,27 +1757,134 @@ namespace StarX.Launcher
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            Color fill = !Enabled ? Theme.Panel : (_pressed ? Theme.Pressed : (_hover ? Theme.Selection : Theme.Panel));
-            using (SolidBrush background = new SolidBrush(fill))
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+
+            using (SolidBrush back = new SolidBrush(SurroundColor))
             {
-                e.Graphics.FillRectangle(background, ClientRectangle);
+                g.FillRectangle(back, ClientRectangle);
             }
-            Color edge = !Enabled ? Theme.DimBorder : ((Focused || _hover) ? Theme.Accent : Theme.DimBorder);
-            using (Pen border = new Pen(edge))
+
+            int pad = GlowPad;
+            if (Glow && pad > 0)
             {
-                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                int grow = Math.Max(0, pad - 2);
+                Theme.FillRect(g, new RectangleF(grow, grow,
+                    Width - grow * 2, Height - grow * 2), 16F, Theme.Glow);
+                Theme.FillRect(g, new RectangleF(pad - 3, pad - 3,
+                    Width - (pad - 3) * 2, Height - (pad - 3) * 2), 14F, Color.FromArgb(40, Theme.Accent));
+                Theme.FillRect(g, new RectangleF(pad - 1, pad - 1,
+                    Width - (pad - 1) * 2, Height - (pad - 1) * 2), 13F, Color.FromArgb(20, Theme.Accent));
             }
-            TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle,
-                Enabled ? Theme.Text : Theme.DisabledText,
+
+            float radius = Kind == NeonButtonKind.Chip ? 16F : 8F;
+            RectangleF shape = new RectangleF(pad, pad, Math.Max(1F, Width - pad * 2F), Math.Max(1F, Height - pad * 2F));
+            bool enabled = Enabled;
+
+            if (!enabled)
+            {
+                Theme.FillRect(g, shape, radius, Theme.Darken(Theme.Input, 0.25F));
+                using (GraphicsPath edge = Theme.Round(shape, radius))
+                {
+                    Theme.Stroke(g, edge, Theme.InputBorder, 1F);
+                }
+                TextRenderer.DrawText(g, Text, TextFont, Rectangle.Round(shape), Theme.Disabled,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                return;
+            }
+
+            if (Kind == NeonButtonKind.Primary)
+            {
+                Color left = _pressed ? Theme.Darken(Theme.Accent, 0.10F) : (_hover ? Theme.Lighten(Theme.Accent, 0.08F) : Theme.Accent);
+                Color right = _pressed ? Theme.Darken(Theme.AccentDeep, 0.10F) : (_hover ? Theme.Lighten(Theme.AccentDeep, 0.08F) : Theme.AccentDeep);
+                using (GraphicsPath path = Theme.Round(shape, radius))
+                {
+                    using (LinearGradientBrush brush = new LinearGradientBrush(shape, left, right, 0F))
+                    {
+                        g.FillPath(brush, path);
+                    }
+                    using (Pen pen = new Pen(Theme.AccentLight, 1F))
+                    {
+                        float top = shape.Top + 1F;
+                        g.DrawLine(pen, shape.Left + radius, top, shape.Right - radius, top);
+                    }
+                }
+                DrawPlayText(g, shape);
+                return;
+            }
+
+            bool selected = Kind == NeonButtonKind.Chip && Selected;
+            Color fill = selected ? Theme.Selection
+                : (_hover ? (Kind == NeonButtonKind.Outline ? Theme.Selection : Theme.SelectionHover) : SurroundColor);
+            Color border = selected ? Theme.Accent
+                : (_hover ? Color.FromArgb(153, Theme.Accent) : (Kind == NeonButtonKind.Chip ? Theme.CardBorder : Theme.Accent));
+            if (_pressed) fill = Theme.Selection;
+            Theme.FillRect(g, shape, radius, fill);
+            using (GraphicsPath edge = Theme.Round(shape, radius))
+            {
+                Theme.Stroke(g, edge, border, 1F);
+            }
+            if (Focused)
+            {
+                using (GraphicsPath focus = Theme.Round(new RectangleF(shape.X + 2F, shape.Y + 2F,
+                    Math.Max(1F, shape.Width - 4F), Math.Max(1F, shape.Height - 4F)), Math.Max(2F, radius - 2F)))
+                {
+                    Theme.Stroke(g, focus, Color.FromArgb(90, Theme.Accent), 1F);
+                }
+            }
+            Color text = selected || _hover ? Theme.Text : (Kind == NeonButtonKind.Chip ? Theme.Muted : Theme.Text);
+            TextRenderer.DrawText(g, Text, TextFont, Rectangle.Round(shape), text,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
         }
+
+        Font TextFont
+        {
+            get
+            {
+                if (Type == null) return Font;
+                return Kind == NeonButtonKind.Primary ? Type.Play
+                    : (Kind == NeonButtonKind.Chip ? Type.Chip : Type.Body);
+            }
+        }
+
+        void DrawPlayText(Graphics g, RectangleF shape)
+        {
+            Font font = Type != null ? Type.Play : Font;
+            string text = Text;
+            Size textSize = TextRenderer.MeasureText(text, font, Size.Empty, TextFormatFlags.NoPadding);
+            int triangle = 11;
+            int gap = 10;
+            int total = triangle + gap + textSize.Width;
+            float x = shape.Left + (shape.Width - total) / 2F;
+            float y = shape.Top + shape.Height / 2F;
+            using (GraphicsPath arrow = new GraphicsPath())
+            {
+                arrow.AddPolygon(new PointF[]
+                {
+                    new PointF(x, y - 6F),
+                    new PointF(x + triangle, y),
+                    new PointF(x, y + 6F)
+                });
+                Theme.Fill(g, arrow, Theme.BgDeep);
+            }
+            Rectangle textRect = new Rectangle((int)(x + triangle + gap), (int)shape.Top,
+                textSize.Width + 4, (int)shape.Height);
+            TextRenderer.DrawText(g, text, font, textRect, Theme.BgDeep,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
     }
 
-    /// <summary>A DropDownList that paints its own closed box (fill, 1px edge, text,
-    /// arrow) and owner-draws every item, so neither the box nor the list is system-white.</summary>
+    /// <summary>A DropDownList that paints its own rounded input, chevron and items. The
+    /// native list is owner-drawn, so neither the closed box nor the menu is system-white.</summary>
     sealed class NeonCombo : ComboBox
     {
+        public Color SurroundColor = Theme.CardBottom;
+        bool _hover;
+
         public NeonCombo()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
@@ -1462,6 +1895,21 @@ namespace StarX.Launcher
             BackColor = Theme.Input;
             ForeColor = Theme.Text;
             DoubleBuffered = true;
+            ItemHeight = 24;
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _hover = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hover = false;
+            Invalidate();
+            base.OnMouseLeave(e);
         }
 
         protected override void OnGotFocus(EventArgs e)
@@ -1476,6 +1924,18 @@ namespace StarX.Launcher
             base.OnLostFocus(e);
         }
 
+        protected override void OnDropDown(EventArgs e)
+        {
+            Invalidate();
+            base.OnDropDown(e);
+        }
+
+        protected override void OnDropDownClosed(EventArgs e)
+        {
+            Invalidate();
+            base.OnDropDownClosed(e);
+        }
+
         protected override void OnEnabledChanged(EventArgs e)
         {
             Invalidate();
@@ -1484,27 +1944,45 @@ namespace StarX.Launcher
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            using (SolidBrush background = new SolidBrush(Theme.Input))
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (SolidBrush back = new SolidBrush(SurroundColor))
             {
-                e.Graphics.FillRectangle(background, ClientRectangle);
+                g.FillRectangle(back, ClientRectangle);
             }
-            Color edge = Focused && Enabled ? Theme.Accent : Theme.DimBorder;
-            using (Pen border = new Pen(edge))
+            bool focus = Focused && Enabled;
+            Color border = !Enabled ? Theme.InputBorder
+                : focus ? Theme.Accent
+                : (_hover ? Color.FromArgb(153, Theme.Accent) : Theme.InputBorder);
+            RectangleF box = focus
+                ? new RectangleF(1F, 1F, Math.Max(1F, Width - 2F), Math.Max(1F, Height - 2F))
+                : new RectangleF(0.5F, 0.5F, Math.Max(1F, Width - 1F), Math.Max(1F, Height - 1F));
+            using (GraphicsPath path = Theme.Round(box, 6F))
             {
-                e.Graphics.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
+                Theme.Fill(g, path, Theme.Input);
+                Theme.Stroke(g, path, border, focus ? 2F : 1F);
             }
             string text = SelectedIndex >= 0 ? GetItemText(Items[SelectedIndex]) : string.Empty;
-            Rectangle textRect = new Rectangle(5, 1, Math.Max(0, Width - 26), Math.Max(0, Height - 2));
-            TextRenderer.DrawText(e.Graphics, text, Font, textRect,
-                Enabled ? Theme.Text : Theme.DisabledText,
+            Color textColor = Enabled ? Theme.Text : Theme.Disabled;
+            Rectangle textRect = new Rectangle(10, 1, Math.Max(0, Width - 38), Math.Max(0, Height - 2));
+            TextRenderer.DrawText(g, text, Font, textRect, textColor,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            int x = Width - 13;
-            int y = Height / 2 - 1;
-            using (Pen arrow = new Pen(Enabled ? Theme.Accent : Theme.DisabledText))
+
+            int x = Width - 18;
+            int y = Height / 2;
+            Color arrowColor = !Enabled ? Theme.Disabled : (focus || _hover ? Theme.Accent : Theme.Muted);
+            using (Pen arrow = new Pen(arrowColor, 1.6F))
             {
-                e.Graphics.DrawLine(arrow, x - 4, y - 2, x, y + 2);
-                e.Graphics.DrawLine(arrow, x, y + 2, x + 4, y - 2);
+                arrow.StartCap = LineCap.Round;
+                arrow.EndCap = LineCap.Round;
+                arrow.LineJoin = LineJoin.Round;
+                g.DrawLines(arrow, new PointF[]
+                {
+                    new PointF(x - 5F, y - 2F),
+                    new PointF(x, y + 3F),
+                    new PointF(x + 5F, y - 2F)
+                });
             }
         }
 
@@ -1517,166 +1995,1265 @@ namespace StarX.Launcher
             {
                 e.Graphics.FillRectangle(background, e.Bounds);
             }
-            Rectangle textRect = new Rectangle(e.Bounds.X + 5, e.Bounds.Y,
-                Math.Max(0, e.Bounds.Width - 10), e.Bounds.Height);
+            Rectangle textRect = new Rectangle(e.Bounds.X + 10, e.Bounds.Y,
+                Math.Max(0, e.Bounds.Width - 20), e.Bounds.Height);
             TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font, textRect,
-                Enabled ? Theme.Text : Theme.DisabledText,
+                Enabled ? Theme.Text : Theme.Disabled,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            // Keyboard users need to see which row Enter takes. Items only (never the closed
-            // box), and only while the combo has focus: a blurred list must not look active.
-            if (Focused && (e.State & DrawItemState.Focus) == DrawItemState.Focus)
+            if (Focused && selected)
             {
-                ControlPaint.DrawFocusRectangle(e.Graphics, textRect, Theme.Text, fill);
+                using (Pen pen = new Pen(Theme.Accent, 1F))
+                {
+                    e.Graphics.DrawRectangle(pen, e.Bounds.X, e.Bounds.Y,
+                        Math.Max(0, e.Bounds.Width - 1), Math.Max(0, e.Bounds.Height - 1));
+                }
             }
         }
     }
 
-    /// <summary>The tabs: one header per tab, painted here so neither the strip nor the
-    /// headers are the system's white. A header is muted on the window colour; the selected
-    /// one is the brighter text on the input colour with a 2px accent underline.</summary>
-    sealed class NeonTabControl : TabControl
+    /// <summary>The tabs: pill-shaped headers painted by hand, no TabControl and no white
+    /// page border. Click or Left/Right to switch; the matching page is shown below.</summary>
+    sealed class SegmentedTabs : Control
     {
-        const int WM_PAINT = 0x000F;
-        const int WM_ERASEBKGND = 0x0014;
-        const int WM_PRINTCLIENT = 0x0318;
+        readonly List<string> _titles = new List<string>();
+        int _selected;
+        int _hover = -1;
 
-        public NeonTabControl()
+        public UiFonts Type;
+        public event EventHandler SelectedIndexChanged;
+
+        public SegmentedTabs()
         {
-            // TabControl is a native control: forcing UserPaint on it faults inside
-            // comctl32 when a header is clicked, so the theme is laid over the native
-            // pass in WndProc instead. These styles are for the flicker only, and the
-            // framework is free to ignore them.
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            Size = new Size(120, 36);
+        }
+
+        public int Count { get { return _titles.Count; } }
+
+        public int PreferredWidth
+        {
+            get { return _titles.Count == 0 ? 0 : _titles.Count * 120 + (_titles.Count - 1) * 2; }
+        }
+
+        public int SelectedIndex
+        {
+            get { return _selected; }
+            set
+            {
+                if (value < 0 || value >= _titles.Count) return;
+                if (_selected == value) return;
+                _selected = value;
+                Invalidate();
+                if (SelectedIndexChanged != null) SelectedIndexChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public void AddTitle(string title)
+        {
+            _titles.Add(title ?? string.Empty);
+            Width = PreferredWidth;
+            Invalidate();
+        }
+
+        Rectangle Pill(int index)
+        {
+            return new Rectangle(index * 122, 0, 120, Height);
+        }
+
+        int IndexAt(int x)
+        {
+            if (Height <= 0) return -1;
+            for (int i = 0; i < _titles.Count; i++)
+            {
+                if (Pill(i).Contains(x, 0)) return i;
+            }
+            return -1;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int i = 0; i < _titles.Count; i++)
+            {
+                Rectangle rect = Pill(i);
+                bool selected = i == _selected;
+                bool hover = i == _hover && !selected;
+                if (selected || hover)
+                {
+                    Theme.FillRect(g, new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), 18F,
+                        selected ? Theme.Selection : Theme.SelectionHover);
+                }
+                if (selected)
+                {
+                    using (GraphicsPath path = Theme.Round(new RectangleF(rect.X + 0.5F, rect.Y + 0.5F,
+                        rect.Width - 1F, rect.Height - 1F), 18F))
+                    {
+                        Theme.Stroke(g, path, Theme.Accent, 1F);
+                    }
+                    using (GraphicsPath clip = Theme.Round(new RectangleF(rect.X, rect.Y, rect.Width, rect.Height), 18F))
+                    {
+                        Region old = g.Clip;
+                        g.SetClip(clip, CombineMode.Intersect);
+                        using (SolidBrush underline = new SolidBrush(Theme.Accent))
+                        {
+                            g.FillRectangle(underline, rect.X + 10, rect.Bottom - 2, rect.Width - 20, 2);
+                        }
+                        g.Clip = old;
+                    }
+                }
+                else if (Focused && i == _selected)
+                {
+                    using (GraphicsPath path = Theme.Round(new RectangleF(rect.X + 1.5F, rect.Y + 1.5F,
+                        rect.Width - 3F, rect.Height - 3F), 17F))
+                    {
+                        Theme.Stroke(g, path, Color.FromArgb(90, Theme.Accent), 1F);
+                    }
+                }
+                TextRenderer.DrawText(g, _titles[i], Type != null ? Type.Label : Font,
+                    new Rectangle(rect.X, rect.Y, rect.Width, rect.Height),
+                    selected || hover ? Theme.Text : Theme.Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int index = IndexAt(e.X);
+            if (index != _hover)
+            {
+                _hover = index;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hover != -1)
+            {
+                _hover = -1;
+                Invalidate();
+            }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            int index = IndexAt(e.X);
+            if (index >= 0) SelectedIndex = index;
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Left || keyData == Keys.Right ||
+                keyData == Keys.Home || keyData == Keys.End) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Left && _selected > 0) { SelectedIndex = _selected - 1; e.Handled = true; }
+            else if (e.KeyCode == Keys.Right && _selected < _titles.Count - 1) { SelectedIndex = _selected + 1; e.Handled = true; }
+            else if (e.KeyCode == Keys.Home && _titles.Count > 0) { SelectedIndex = 0; e.Handled = true; }
+            else if (e.KeyCode == Keys.End && _titles.Count > 0) { SelectedIndex = _titles.Count - 1; e.Handled = true; }
+            base.OnKeyDown(e);
+        }
+    }
+
+    /// <summary>A scroll host without the system scrollbar: one content panel is moved
+    /// under the clip, and a rounded 5px thumb is painted in a 14px gutter at the right edge
+    /// when the content is taller than the view. Wheel, thumb drag and the keyboard all move
+    /// it. A 40px fade at the bottom makes an overflow read as a deliberate cut.</summary>
+    sealed class NeonScroll : Panel
+    {
+        StackPanel _content;
+        int _offset;
+        bool _dragging;
+        int _dragStartY;
+        int _dragStartOffset;
+        public const int Reserve = 14;
+        public const int FadeHeight = 40;
+        const int ThumbWidth = 5;
+
+        public NeonScroll()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+            TabStop = true;
+            AutoScroll = false;
+        }
+
+        public StackPanel ContentPanel { get { return _content; } }
+
+        public void SetContent(StackPanel content)
+        {
+            if (_content != null)
+            {
+                Controls.Remove(_content);
+                _content.Dispose();
+            }
+            _content = content;
+            if (_content == null) return;
+            Controls.Add(_content);
+            _content.SizeChanged += delegate
+            {
+                Clamp();
+                Invalidate();
+            };
+            Relayout();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Relayout();
+            Invalidate();
+        }
+
+        public void Relayout()
+        {
+            if (_content == null) return;
+            int width = Math.Max(20, ClientSize.Width - Reserve);
+            int height = _content.Stack(width);
+            _content.SetBounds(0, -_offset, width, height);
+            Clamp();
+            Invalidate();
+        }
+
+        int MaxOffset
+        {
+            get
+            {
+                if (_content == null) return 0;
+                return Math.Max(0, _content.Height - ClientSize.Height);
+            }
+        }
+
+        public bool CanScroll
+        {
+            get { return MaxOffset > 0; }
+        }
+
+        void Clamp()
+        {
+            if (_content == null) return;
+            int max = MaxOffset;
+            if (_offset > max) _offset = max;
+            if (_offset < 0) _offset = 0;
+            if (_content.Top != -_offset) _content.Top = -_offset;
+        }
+
+        public void ScrollTo(int offset)
+        {
+            if (_content == null) return;
+            int max = MaxOffset;
+            _offset = Math.Max(0, Math.Min(max, offset));
+            _content.Top = -_offset;
+            Invalidate();
+        }
+
+        public void WheelBy(int delta)
+        {
+            if (_content == null || MaxOffset <= 0) return;
+            int lines = SystemInformation.MouseWheelScrollLines;
+            int step;
+            if (lines < 1) step = Math.Max(40, ClientSize.Height - 60);
+            else step = lines * 40;
+            int notches = delta == 0 ? 0 : (delta > 0 ? 1 : -1);
+            ScrollTo(_offset - notches * step);
+        }
+
+        static readonly Color TrackColor = Color.FromArgb(120, 0x12, 0x28, 0x3A);
+        static readonly Color ThumbColor = Color.FromArgb(130, 0x22, 0xB8, 0xFF);
+
+        Rectangle Thumb
+        {
+            get
+            {
+                int viewport = ClientSize.Height;
+                int total = _content == null ? 0 : _content.Height;
+                if (total <= viewport || viewport <= 20) return Rectangle.Empty;
+                int trackTop = 4;
+                int trackHeight = Math.Max(1, viewport - 8);
+                int thumbHeight = Math.Max(30, (int)((long)trackHeight * viewport / total));
+                int max = Math.Max(1, total - viewport);
+                int y = trackTop + (int)((long)(trackHeight - thumbHeight) * _offset / max);
+                return new Rectangle(Width - 10, y, ThumbWidth, thumbHeight);
+            }
+        }
+
+        Rectangle HitArea
+        {
+            get
+            {
+                Rectangle thumb = Thumb;
+                if (thumb.IsEmpty) return Rectangle.Empty;
+                return new Rectangle(Width - Reserve, 0, Reserve, Height);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (_content == null || MaxOffset <= 0) return;
+            int trackTop = 4;
+            int trackHeight = Math.Max(1, Height - 8);
+            // The fade covers the gutter too; the content panel and its cards paint the same
+            // ramp over their own pixels, so the whole width darkens as one.
+            using (LinearGradientBrush fade = new LinearGradientBrush(
+                new Rectangle(0, Height - FadeHeight, 1, FadeHeight),
+                Color.FromArgb(0, Theme.BgLow), Color.FromArgb(255, Theme.BgLow), 90F))
+            {
+                g.FillRectangle(fade, Width - Reserve, Height - FadeHeight, Reserve, FadeHeight);
+            }
+            Theme.FillRect(g, new RectangleF(Width - 10, trackTop, ThumbWidth, trackHeight), 2.5F, TrackColor);
+            Rectangle thumb = Thumb;
+            if (thumb.IsEmpty) return;
+            Theme.FillRect(g, new RectangleF(thumb.X, thumb.Y, thumb.Width, thumb.Height), 2.5F, ThumbColor);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            Rectangle hit = HitArea;
+            if (!hit.IsEmpty && hit.Contains(e.Location) && Thumb.Contains(e.Location))
+            {
+                _dragging = true;
+                _dragStartY = e.Y;
+                _dragStartOffset = _offset;
+                Capture = true;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            Rectangle hit = HitArea;
+            Cursor = (!hit.IsEmpty && hit.Contains(e.Location)) ? Cursors.SizeNS : Cursors.Default;
+            if (_dragging)
+            {
+                int viewport = ClientSize.Height;
+                Rectangle thumb = Thumb;
+                int travel = Math.Max(1, viewport - 8 - thumb.Height);
+                int max = MaxOffset;
+                int delta = e.Y - _dragStartY;
+                ScrollTo(_dragStartOffset + (int)((long)delta * max / travel));
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (_dragging)
+            {
+                _dragging = false;
+                Capture = false;
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (!_dragging) Cursor = Cursors.Default;
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.PageUp ||
+                keyData == Keys.PageDown || keyData == Keys.Home || keyData == Keys.End)
+                return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            int page = Math.Max(40, ClientSize.Height - 60);
+            if (e.KeyCode == Keys.PageDown) { ScrollTo(_offset + page); e.Handled = true; }
+            else if (e.KeyCode == Keys.PageUp) { ScrollTo(_offset - page); e.Handled = true; }
+            else if (e.KeyCode == Keys.Down) { ScrollTo(_offset + 40); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up) { ScrollTo(_offset - 40); e.Handled = true; }
+            else if (e.KeyCode == Keys.End) { ScrollTo(MaxOffset); e.Handled = true; }
+            else if (e.KeyCode == Keys.Home) { ScrollTo(0); e.Handled = true; }
+            if (e.Handled) e.SuppressKeyPress = true;
+            base.OnKeyDown(e);
+        }
+    }
+
+    interface IStackItem
+    {
+        int MeasureWidth(int width);
+    }
+
+    /// <summary>Stacks cards vertically and reports the total height: the one panel a
+    /// NeonScroll moves.</summary>
+    sealed class StackPanel : Panel
+    {
+        public int Gap = 14;
+        bool _stacking;
+
+        public StackPanel()
+        {
+            SetStyle(ControlStyles.SupportsTransparentBackColor |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.Transparent;
+        }
+
+        public int Stack(int width)
+        {
+            if (_stacking) return Height;
+            _stacking = true;
             try
             {
-                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                int y = 0;
+                foreach (Control child in Controls)
+                {
+                    IStackItem item = child as IStackItem;
+                    int height = item != null ? item.MeasureWidth(width) : child.Height;
+                    child.SetBounds(0, y, width, height);
+                    y += height + Gap;
+                }
+                Height = Math.Max(0, y - Gap);
             }
-            catch (Exception)
+            finally
             {
-                // an old framework that refuses the style: the window still works
+                _stacking = false;
             }
-            DrawMode = TabDrawMode.OwnerDrawFixed;
-            SizeMode = TabSizeMode.Fixed;
-            ItemSize = new Size(120, 30);
-            Padding = new Point(0, 0);
-            BackColor = Theme.Window;
-            ForeColor = Theme.Text;
+            return Height;
         }
 
-        /// <summary>Widths the headers to their own titles (and DPI), so none is cut off.</summary>
-        public void FitToTitles()
+        protected override void OnPaint(PaintEventArgs e)
         {
-            int width = 0;
-            foreach (TabPage page in TabPages)
+            base.OnPaint(e);
+            NeonScroll scroll = Parent as NeonScroll;
+            if (scroll == null || !scroll.CanScroll) return;
+            int fadeTop = scroll.ClientSize.Height - NeonScroll.FadeHeight - Top;
+            int top = Math.Max(0, fadeTop);
+            int bottom = Math.Min(Height, fadeTop + NeonScroll.FadeHeight);
+            if (bottom <= top) return;
+            using (LinearGradientBrush fade = new LinearGradientBrush(
+                new Rectangle(0, fadeTop, 1, NeonScroll.FadeHeight),
+                Color.FromArgb(0, Theme.BgLow), Color.FromArgb(255, Theme.BgLow), 90F))
             {
-                Size size = TextRenderer.MeasureText(page.Text, Font);
-                width = Math.Max(width, size.Width);
+                e.Graphics.FillRectangle(fade, 0, top, Width, bottom - top);
             }
-            ItemSize = new Size(width + 34, Math.Max(26, Font.Height + 12));
         }
 
-        void DrawHeader(Graphics g, int index, Rectangle rect)
+        protected override void OnResize(EventArgs e)
         {
-            bool selected = SelectedIndex == index;
-            using (SolidBrush fill = new SolidBrush(selected ? Theme.Input : Theme.Window))
+            base.OnResize(e);
+            if (!_stacking && Width > 0) Stack(Width);
+        }
+    }
+
+    /// <summary>One section's rows: the combos are real NeonCombos, the labels and notes are
+    /// painted straight onto the card's gradient. The card measures itself at the width the
+    /// scroll gives it, so wrapping and the scroll height are always right.</summary>
+    sealed class SectionCard : NeonPanel, IStackItem
+    {
+        sealed class Slot
+        {
+            public Row Row;
+            public NeonCombo Combo;
+            public int ComboY;
+            public int ComboH;
+            public int LabelY;
+            public int NoteY;
+            public int NoteH;
+        }
+
+        readonly List<Slot> _slots = new List<Slot>();
+        readonly UiFonts _type;
+        int _measuredWidth = -1;
+
+        public SectionCard(Section section, UiFonts type, Func<Row, NeonCombo> makeCombo)
+        {
+            _type = type;
+            Type = type;
+            Title = section.Title;
+            Hint = section.Hint;
+            Radius = 10;
+            foreach (Row row in section.Rows)
             {
-                g.FillRectangle(fill, rect);
+                NeonCombo combo = makeCombo(row);
+                combo.Width = 250;
+                Controls.Add(combo);
+                _slots.Add(new Slot { Row = row, Combo = combo });
             }
-            Rectangle textRect = new Rectangle(rect.X, rect.Y, rect.Width, Math.Max(0, rect.Height - 2));
-            string title = index >= 0 && index < TabPages.Count ? TabPages[index].Text : string.Empty;
-            TextRenderer.DrawText(g, title, Font, textRect,
-                selected ? Theme.Text : Theme.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+        }
+
+        public int MeasureWidth(int width)
+        {
+            if (width < 80) width = 80;
+            if (Width != width) Width = width;
+            Rebuild(width);
+            return Height;
+        }
+
+        void Rebuild(int width)
+        {
+            if (width <= 0) return;
+            Chrome(width);
+            const int left = 18;
+            const int labelH = 18;
+            const int rowGap = 10;
+            const int comboH = 30;
+            int comboX = width - 16 - 250;
+            int noteWidth = Math.Max(20, comboX - left - 16);
+            int y = ContentTop;
+            foreach (Slot slot in _slots)
+            {
+                slot.LabelY = y;
+                slot.NoteY = y + labelH;
+                slot.NoteH = string.IsNullOrEmpty(slot.Row.Note)
+                    ? 0
+                    : Math.Max(16, TextRenderer.MeasureText(slot.Row.Note, _type.Note,
+                        new Size(noteWidth, 4000), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding).Height);
+                slot.ComboY = y + (labelH - comboH) / 2;
+                slot.ComboH = comboH;
+                slot.Combo.SetBounds(comboX, slot.ComboY, 250, comboH);
+                y = slot.NoteY + slot.NoteH + rowGap;
+            }
+            // Every card ends 16px under the last note (or under the title when it has no rows).
+            int total = (_slots.Count == 0 ? ContentTop : y) + 16;
+            if (Height != total) Height = total;
+            foreach (Slot slot in _slots)
+            {
+                slot.Combo.SurroundColor = CardColorAt(slot.Combo.Top + slot.Combo.Height / 2);
+            }
+            _measuredWidth = width;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            if (_measuredWidth != Width) Rebuild(Width);
+            Graphics g = e.Graphics;
+            const int left = 18;
+            int comboX = Width - 16 - 250;
+            int labelWidth = Math.Max(20, comboX - left - 16);
+            foreach (Slot slot in _slots)
+            {
+                TextRenderer.DrawText(g, slot.Row.Label, _type.Label,
+                    new Rectangle(left, slot.LabelY, labelWidth, 18),
+                    Theme.Text,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+                if (slot.NoteH > 0)
+                {
+                    TextRenderer.DrawText(g, slot.Row.Note, _type.Note,
+                        new Rectangle(left, slot.NoteY, Math.Max(20, comboX - left - 16), slot.NoteH),
+                        Theme.Muted,
+                        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak |
+                        TextFormatFlags.NoPadding | TextFormatFlags.PreserveGraphicsClipping);
+                }
+            }
+
+            // The viewport's bottom fade lies over the card as well. Cards paint their own
+            // slice of the same ramp; the stack and scroll paint the gaps and the gutter.
+            int above = 0;
+            Control parent = Parent;
+            while (parent != null && !(parent is NeonScroll))
+            {
+                above += parent.Top;
+                parent = parent.Parent;
+            }
+            NeonScroll scroll = parent as NeonScroll;
+            if (scroll == null || !scroll.CanScroll) return;
+            int cardTop = above + Top;
+            int fadeTop = scroll.ClientSize.Height - NeonScroll.FadeHeight - cardTop;
+            int top = Math.Max(0, fadeTop);
+            int bottom = Math.Min(Height, fadeTop + NeonScroll.FadeHeight);
+            if (bottom <= top) return;
+            using (GraphicsPath clip = Theme.Round(new RectangleF(0F, 0F, Width, Height), Radius))
+            {
+                Region old = g.Clip;
+                g.SetClip(clip, CombineMode.Intersect);
+                using (LinearGradientBrush fade = new LinearGradientBrush(
+                    new Rectangle(0, fadeTop, 1, NeonScroll.FadeHeight),
+                    Color.FromArgb(0, Theme.BgLow), Color.FromArgb(255, Theme.BgLow), 90F))
+                {
+                    g.FillRectangle(fade, 0, top, Width, bottom - top);
+                }
+                g.Clip = old;
+            }
+        }
+    }
+
+    /// <summary>The 46px brand strip: STARX · PRE-FLIGHT on the left, the game folder and
+    /// the Change link on the right, over its own gradient and a 1px bottom edge.</summary>
+    sealed class HeaderStrip : Control
+    {
+        public UiFonts Type;
+        public string Folder = "";
+        public bool FolderOk;
+        public event EventHandler ChangeClicked;
+
+        Rectangle _change;
+        bool _hover;
+
+        public HeaderStrip()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.BgDeep;
+            DoubleBuffered = true;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (LinearGradientBrush brush = new LinearGradientBrush(
+                new Rectangle(0, 0, Math.Max(1, Width), Math.Max(1, Height)),
+                Theme.HeaderTop, Theme.HeaderBottom, 90F))
+            {
+                g.FillRectangle(brush, ClientRectangle);
+            }
+            using (SolidBrush edge = new SolidBrush(Theme.CardBorder))
+            {
+                g.FillRectangle(edge, 0, Height - 1, Width, 1);
+            }
+
+            Font brand = Type != null ? Type.Brand : Font;
+            Font micro = Type != null ? Type.Micro : Font;
+            string brandText = Theme.Tracked("STARX");
+            int brandWidth = Theme.Measure(brandText, brand);
+            TextRenderer.DrawText(g, brandText, brand,
+                new Rectangle(18, 0, brandWidth + 4, Height), Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            int x = 18 + brandWidth + 9;
+            TextRenderer.DrawText(g, "\u00B7", micro,
+                new Rectangle(x, 0, 8, Height), Theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            x += 11;
+            TextRenderer.DrawText(g, Theme.Tracked("PRE-FLIGHT"), micro,
+                new Rectangle(x, 0, 200, Height), Theme.Accent,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+
+            Font link = Type != null ? Type.Label : Font;
+            string change = "Change";
+            int changeWidth = Theme.Measure(change, link);
+            _change = new Rectangle(Width - 18 - changeWidth - 8, 0, changeWidth + 8, Height);
+            Font small = Type != null ? Type.Note : Font;
+            int pathRight = _change.Left - 14;
+            int pathLeft = x + Theme.Measure(Theme.Tracked("PRE-FLIGHT"), micro) + 40;
+            int pathWidth = Math.Max(0, pathRight - pathLeft);
+            string path = ShowPath(Folder, small, pathWidth);
+            TextRenderer.DrawText(g, path, small,
+                new Rectangle(pathLeft, 0, pathWidth, Height),
+                FolderOk ? Theme.Muted : Theme.Text,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
                 TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
-            if (selected)
+            TextRenderer.DrawText(g, change, link,
+                new Rectangle(_change.X + 4, 0, _change.Width - 4, Height), Theme.Accent,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            if (_hover)
             {
+                int underlineY = Height / 2 + link.Height / 2 + 2;
                 using (SolidBrush underline = new SolidBrush(Theme.Accent))
                 {
-                    g.FillRectangle(underline, rect.X, rect.Bottom - 2, rect.Width, 2);
+                    g.FillRectangle(underline, _change.X + 4, underlineY, _change.Width - 4, 1);
                 }
             }
         }
 
-        /// <summary>The strip and its headers, over whatever the native control drew.</summary>
-        void PaintTabs(Graphics g)
+        static string ShowPath(string path, Font font, int width)
         {
-            if (TabCount == 0)
+            if (string.IsNullOrEmpty(path)) return "No game folder";
+            if (width <= 20) return string.Empty;
+            if (Theme.Measure(path, font) <= width) return path;
+            string[] parts = path.Split(new char[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return path;
+            string tail = parts[parts.Length - 1];
+            for (int take = 1; take < parts.Length; take++)
             {
-                // No layout loaded: an empty page area, still on the window colour.
-                using (SolidBrush empty = new SolidBrush(Theme.Window))
+                string candidate = "\u2026\\" + string.Join("\\", parts, parts.Length - take, take);
+                if (Theme.Measure(candidate, font) > width) break;
+                tail = candidate;
+            }
+            return tail;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            bool hover = _change.Contains(e.Location);
+            Cursor = hover ? Cursors.Hand : Cursors.Default;
+            if (hover != _hover)
+            {
+                _hover = hover;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hover)
+            {
+                _hover = false;
+                Cursor = Cursors.Default;
+                Invalidate();
+            }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && _change.Contains(e.Location))
+            {
+                if (ChangeClicked != null) ChangeClicked(this, EventArgs.Empty);
+            }
+            base.OnMouseUp(e);
+        }
+    }
+
+    /// <summary>"Ready to play" and the 64px accent underline, on the window gradient.</summary>
+    sealed class HeroStrip : Control
+    {
+        public UiFonts Type;
+
+        public HeroStrip()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Type == null) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            string text = "Ready to play";
+            Font hero = Type.Hero;
+            FontFamily family = hero.FontFamily;
+            FontStyle style = hero.Style;
+            float em = Math.Max(1F, family.GetEmHeight(style));
+            float px = hero.Size * g.DpiY / 72F;
+            float ascent = family.GetCellAscent(style) * px / em;
+            float descent = family.GetCellDescent(style) * px / em;
+            int baseline = 56;
+            int top = (int)Math.Round(baseline - ascent);
+            int height = (int)Math.Ceiling(ascent + descent);
+            TextRenderer.DrawText(g, text, hero,
+                new Rectangle(16, top, Math.Max(10, Width - 32), height), Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.NoPadding);
+            using (SolidBrush underline = new SolidBrush(Theme.Accent))
+            {
+                g.FillRectangle(underline, 16, baseline + (int)Math.Ceiling(descent) + 3, 56, 2);
+            }
+        }
+    }
+
+    /// <summary>The status footer: a 6px accent dot and one muted line; an error is the same
+    /// white as body text, never red.</summary>
+    sealed class FooterStatus : Control
+    {
+        public UiFonts Type;
+        string _text = "";
+        bool _error;
+
+        public FooterStatus()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+        }
+
+        public void Set(string text, bool error)
+        {
+            _text = text ?? string.Empty;
+            _error = error;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Type == null) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int center = Height / 2;
+            using (SolidBrush dot = new SolidBrush(_error ? Theme.Text : Theme.Accent))
+            {
+                g.FillEllipse(dot, 16, center - 3, 6, 6);
+            }
+            if (_error)
+            {
+                using (SolidBrush halo = new SolidBrush(Color.FromArgb(60, Theme.Text)))
                 {
-                    g.FillRectangle(empty, 0, 0, Width, Height);
+                    g.FillEllipse(halo, 14, center - 5, 10, 10);
                 }
-                return;
             }
-            int strip = DisplayRectangle.Top;
-            if (strip <= 0) strip = ItemSize.Height + 6;
-            using (SolidBrush back = new SolidBrush(Theme.Window))
+            TextRenderer.DrawText(g, _text, Type.Note,
+                new Rectangle(30, 0, Math.Max(0, Width - 46), Height),
+                _error ? Theme.Text : Theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+        }
+    }
+
+    /// <summary>Ghost links on one right-aligned line, separated by a dot.</summary>
+    sealed class LinkStrip : Control
+    {
+        sealed class Item
+        {
+            public string Text;
+            public string Tip;
+            public EventHandler Click;
+        }
+
+        readonly List<Item> _items = new List<Item>();
+        public UiFonts Type;
+        public ToolTip Tips;
+        int _hover = -1;
+        bool _measuring;
+
+        public LinkStrip()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+            Cursor = Cursors.Hand;
+        }
+
+        public void Add(string text, EventHandler click, string tip)
+        {
+            _items.Add(new Item { Text = text, Click = click, Tip = tip });
+            Invalidate();
+        }
+
+        List<Rectangle> MeasureLinks()
+        {
+            List<Rectangle> rects = new List<Rectangle>();
+            if (Type == null) return rects;
+            int gap = 8;
+            int dot = Theme.Measure("\u00B7", Type.Note);
+            int total = 0;
+            for (int i = 0; i < _items.Count; i++)
             {
-                g.FillRectangle(back, 0, 0, Width, strip);
+                total += Theme.Measure(_items[i].Text, Type.Link);
+                if (i > 0) total += gap * 2 + dot;
             }
-            for (int i = 0; i < TabCount; i++)
+            int x = Math.Max(0, Width - total);
+            for (int i = 0; i < _items.Count; i++)
             {
-                DrawHeader(g, i, GetTabRect(i));
+                int width = Theme.Measure(_items[i].Text, Type.Link);
+                rects.Add(new Rectangle(x, 0, width, Height));
+                x += width;
+                if (i < _items.Count - 1) x += gap + dot + gap;
+            }
+            return rects;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Type == null) return;
+            Graphics g = e.Graphics;
+            List<Rectangle> rects = MeasureLinks();
+            for (int i = 0; i < rects.Count; i++)
+            {
+                if (i > 0)
+                {
+                    int dotX = rects[i - 1].Right + 8;
+                    TextRenderer.DrawText(g, "\u00B7", Type.Note,
+                        new Rectangle(dotX, 0, Theme.Measure("\u00B7", Type.Note) + 2, Height), Theme.Muted,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+                }
+                TextRenderer.DrawText(g, _items[i].Text, Type.Link, rects[i],
+                    i == _hover ? Theme.Text : Theme.Muted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
         }
 
-        protected override void WndProc(ref Message m)
+        protected override void OnMouseMove(MouseEventArgs e)
         {
-            if (m.Msg == WM_ERASEBKGND)
-            {
-                // PaintTabs covers the whole strip: erasing first would only flash it white.
-                m.Result = (IntPtr)1;
-                return;
-            }
-            base.WndProc(ref m);
+            if (_measuring) return;
+            _measuring = true;
             try
             {
-                if (m.Msg == WM_PAINT)
+                List<Rectangle> rects = MeasureLinks();
+                int hover = -1;
+                for (int i = 0; i < rects.Count; i++)
                 {
-                    using (Graphics g = Graphics.FromHwnd(Handle))
-                    {
-                        PaintTabs(g);
-                    }
+                    if (rects[i].Contains(e.Location)) { hover = i; break; }
                 }
-                else if (m.Msg == WM_PRINTCLIENT && m.WParam != IntPtr.Zero)
+                if (hover != _hover)
                 {
-                    using (Graphics g = Graphics.FromHdc(m.WParam))
+                    _hover = hover;
+                    if (Tips != null)
                     {
-                        PaintTabs(g);
+                        if (hover >= 0) Tips.SetToolTip(this, _items[hover].Tip);
+                        else Tips.SetToolTip(this, string.Empty);
                     }
+                    Invalidate();
                 }
             }
-            catch (Exception)
+            finally
             {
-                // a paint that cannot happen is not worth ending the window for
+                _measuring = false;
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_hover != -1)
+            {
+                _hover = -1;
+                if (Tips != null) Tips.SetToolTip(this, string.Empty);
+                Invalidate();
+            }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            List<Rectangle> rects = MeasureLinks();
+            for (int i = 0; i < rects.Count; i++)
+            {
+                if (rects[i].Contains(e.Location))
+                {
+                    if (_items[i].Click != null) _items[i].Click(this, EventArgs.Empty);
+                    return;
+                }
+            }
+            base.OnMouseDown(e);
+        }
+    }
+
+    /// <summary>A bare text link, optionally with a chevron: the Details disclosure.</summary>
+    sealed class GhostLink : Control
+    {
+        public UiFonts Type;
+        public bool Chevron;
+        public bool Expanded;
+        public event EventHandler Activate;
+        bool _hover;
+
+        public GhostLink()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor | ControlStyles.Selectable, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+            Cursor = Cursors.Hand;
+            TabStop = true;
+        }
+
+        public static int WidthFor(string text, Font font)
+        {
+            return Theme.Measure(text, font) + 26;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Type == null) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color color = _hover ? Theme.Text : Theme.Muted;
+            Rectangle textRect = new Rectangle(0, 0, Math.Max(0, Width - (Chevron ? 16 : 0)), Height);
+            TextRenderer.DrawText(g, Text, Type.Link, textRect, color,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            if (Focused)
+            {
+                int width = Math.Min(textRect.Width, Theme.Measure(Text, Type.Link));
+                using (SolidBrush underline = new SolidBrush(Theme.Accent))
+                {
+                    g.FillRectangle(underline, 0, Height / 2 + Type.Link.Height / 2 - 1, width, 1);
+                }
+            }
+            if (Chevron)
+            {
+                int x = Width - 10;
+                int y = Height / 2 + (Expanded ? 2 : -1);
+                using (Pen pen = new Pen(_hover || Expanded ? Theme.Accent : Theme.Muted, 1.4F))
+                {
+                    pen.StartCap = LineCap.Round;
+                    pen.EndCap = LineCap.Round;
+                    if (Expanded)
+                    {
+                        g.DrawLines(pen, new PointF[]
+                        {
+                            new PointF(x - 4F, y + 2F),
+                            new PointF(x, y - 2F),
+                            new PointF(x + 4F, y + 2F)
+                        });
+                    }
+                    else
+                    {
+                        g.DrawLines(pen, new PointF[]
+                        {
+                            new PointF(x - 4F, y - 2F),
+                            new PointF(x, y + 2F),
+                            new PointF(x + 4F, y - 2F)
+                        });
+                    }
+                }
             }
         }
 
-        // The native pass asks for each header before the overpaint: filling it here too
-        // keeps the system colour from showing for the instant before PaintTabs runs.
-        protected override void OnDrawItem(DrawItemEventArgs e)
+        protected override void OnMouseEnter(EventArgs e)
         {
-            if (e.Index < 0) return;
-            DrawHeader(e.Graphics, e.Index, e.Bounds);
-        }
-
-        protected override void OnSelectedIndexChanged(EventArgs e)
-        {
-            base.OnSelectedIndexChanged(e);
-            // A page that has never been shown was never given the display size, so its
-            // docked stack is still zero pixels wide: lay it out now that it is on screen.
-            TabPage page = SelectedTab;
-            if (page != null)
-            {
-                page.PerformLayout();
-                foreach (Control child in page.Controls)
-                {
-                    child.PerformLayout();
-                }
-                page.Invalidate(true);
-            }
+            _hover = true;
             Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hover = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            Focus();
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && Activate != null) Activate(this, EventArgs.Empty);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnGotFocus(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            if (keyData == Keys.Enter || keyData == Keys.Space) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space)
+            {
+                if (Activate != null) Activate(this, EventArgs.Empty);
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            base.OnKeyDown(e);
+        }
+    }
+
+    /// <summary>The Details disclosure: a 120px input-coloured box with the settings path and
+    /// command line in monospace, wrapped by hand and clipped vertically. No scrollbars.</summary>
+    sealed class DetailsPane : Control
+    {
+        public UiFonts Type;
+        string _body = "";
+        string _wrapped = "";
+        int _wrappedFor = -1;
+
+        public DetailsPane()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            DoubleBuffered = true;
+            Height = 120;
+        }
+
+        public string Body
+        {
+            get { return _body; }
+            set
+            {
+                _body = value ?? string.Empty;
+                _wrappedFor = -1;
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            if (Type == null) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF box = new RectangleF(0.5F, 0.5F, Math.Max(1F, Width - 1F), Math.Max(1F, Height - 1F));
+            using (GraphicsPath path = Theme.Round(box, 8F))
+            {
+                Theme.Fill(g, path, Theme.Input);
+                Theme.Stroke(g, path, Theme.InputBorder, 1F);
+            }
+            Rectangle inner = new Rectangle(12, 10, Math.Max(10, Width - 24), Math.Max(10, Height - 20));
+            if (_wrappedFor != inner.Width)
+            {
+                _wrapped = Theme.WrapMono(_body, Type.Mono, inner.Width);
+                _wrappedFor = inner.Width;
+            }
+            Region old = g.Clip;
+            g.SetClip(inner);
+            TextRenderer.DrawText(g, _wrapped, Type.Mono, inner, Theme.PreviewText,
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPadding |
+                TextFormatFlags.PreserveGraphicsClipping);
+            g.Clip = old;
+        }
+    }
+
+    /// <summary>The preset chips under "Start from".</summary>
+    sealed class PresetRow : Panel
+    {
+        readonly UiFonts _type;
+        readonly List<NeonButton> _chips = new List<NeonButton>();
+
+        public PresetRow(UiFonts type)
+        {
+            _type = type;
+            SetStyle(ControlStyles.SupportsTransparentBackColor |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.Transparent;
+            Height = 40;
+        }
+
+        public void AddChip(string title, EventHandler click)
+        {
+            NeonButton chip = new NeonButton();
+            chip.Type = _type;
+            chip.Kind = NeonButtonKind.Chip;
+            chip.Text = title;
+            chip.Size = new Size(120, 32);
+            chip.Click += click;
+            _chips.Add(chip);
+            Controls.Add(chip);
+            LayoutChips();
+        }
+
+        public void SetSelected(string title)
+        {
+            foreach (NeonButton chip in _chips)
+            {
+                chip.Selected = chip.Text == title;
+                chip.Invalidate();
+            }
+        }
+
+        void LayoutChips()
+        {
+            int x = Theme.Measure("Start from", _type.Note) + 16;
+            foreach (NeonButton chip in _chips)
+            {
+                chip.Location = new Point(x, 4);
+                x += 120 + 8;
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            TextRenderer.DrawText(e.Graphics, "Start from", _type.Note,
+                new Rectangle(0, 10, Math.Max(0, Width), 20), Theme.Muted,
+                TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.NoPadding);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            LayoutChips();
+        }
+    }
+
+    /// <summary>Play, Play from the captured spot and the Details disclosure on one line.</summary>
+    sealed class PlayRow : Panel
+    {
+        public readonly NeonButton Play;
+        public readonly NeonButton Spot;
+        public readonly GhostLink Details;
+
+        public PlayRow(UiFonts type)
+        {
+            SetStyle(ControlStyles.SupportsTransparentBackColor |
+                     ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = Color.Transparent;
+            Height = 62;
+
+            Play = new NeonButton();
+            Play.Type = type;
+            Play.Kind = NeonButtonKind.Primary;
+            Play.Text = "PLAY";
+            Play.Glow = true;
+            Play.GlowPad = 8;
+            Play.Size = new Size(216, 62);
+            Play.Location = new Point(0, 0);
+            Controls.Add(Play);
+
+            Spot = new NeonButton();
+            Spot.Type = type;
+            Spot.Kind = NeonButtonKind.Outline;
+            Spot.Text = "Play from the captured spot";
+            Spot.Size = new Size(240, 46);
+            Controls.Add(Spot);
+
+            Details = new GhostLink();
+            Details.Type = type;
+            Details.Text = "Details";
+            Details.Chevron = true;
+            Details.Size = new Size(104, 24);
+            Controls.Add(Details);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (Spot == null || Details == null) return;
+            Spot.Location = new Point(216 + 8, 8);
+            Details.Location = new Point(Math.Max(0, Width - 104), 20);
         }
     }
 
@@ -1852,6 +3429,27 @@ namespace StarX.Launcher
         }
     }
 
+    /// <summary>Routes the wheel to the scroll pane under the cursor, not to the control
+    /// with focus (a combo changing under the wheel is not what anyone wants).</summary>
+    sealed class WheelRouter : IMessageFilter
+    {
+        const int WM_MOUSEWHEEL = 0x020A;
+
+        public Func<Point, NeonScroll> Locate;
+        public Func<bool> MenuOpen;
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg != WM_MOUSEWHEEL) return false;
+            if (MenuOpen != null && MenuOpen()) return false;
+            NeonScroll scroll = Locate != null ? Locate(Cursor.Position) : null;
+            if (scroll == null) return false;
+            int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            scroll.WheelBy(delta);
+            return true;
+        }
+    }
+
     // --------------------------------------------------------------------------------------
     // The window.
     // --------------------------------------------------------------------------------------
@@ -1867,49 +3465,58 @@ namespace StarX.Launcher
         // linked row's keys must still write those keys.
         Dictionary<string, string> _presetWrites;
         readonly Dictionary<string, ComboBox> _combos = new Dictionary<string, ComboBox>();
-        readonly List<Label> _notes = new List<Label>();
+        readonly List<NeonButton> _buttons = new List<NeonButton>();
         readonly Timer _saveTimer = new Timer();
         readonly Timer _poll = new Timer();
         readonly ToolTip _tips = new ToolTip();
-        readonly Font _headingFont;
-        readonly Font _noteFont;
-        readonly Font _hintFont;
-        readonly Font _captionFont;
+        readonly UiFonts _type;
+        WheelRouter _wheel;
 
-        NeonTabControl _tabs;
-        Label _status;
-        Label _folderLabel;
-        TextBox _preview;
-        Button _playButton;
-        Button _spotButton;
+        SegmentedTabs _tabs;
+        TableLayoutPanel _root;
+        HeaderStrip _header;
+        HeroStrip _hero;
+        Panel _contentHost;
+        Panel[] _pages = new Panel[0];
+        NeonScroll[] _scrolls = new NeonScroll[0];
+        TableLayoutPanel _bottom;
+        PresetRow _presets;
+        PlayRow _playRow;
+        LinkStrip _links;
+        DetailsPane _details;
+        GhostLink _detailsLink;
+        FooterStatus _status;
+
+        NeonButton _playButton;
+        NeonButton _spotButton;
 
         string _gameDir;
         string _lastPreset;
         bool _suppress;
         bool _sawGame;
         int _emptyTicks;
+        bool _detailsOpen;
 
         public PanelForm()
         {
+            _type = new UiFonts();
             _ini = IniDocument.Read(Config.IniPath);
             _gameDir = Config.FindGameDir(_ini.Get("game_dir"));
             _lastPreset = _ini.Get("last_preset");
 
-            Text = "StarX \u2014 before you play";
-            BackColor = Theme.Window;
+            Text = "STARX \u2014 Pre-flight";
+            BackColor = Theme.BgDeep;
             ForeColor = Theme.Text;
             DoubleBuffered = true;
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
-            Font = SystemFonts.MessageBoxFont ?? SystemFonts.DefaultFont;
-            _headingFont = new Font(Font.FontFamily, Font.Size + 2F, FontStyle.Bold);
-            _noteFont = new Font(Font.FontFamily, Math.Max(7F, Font.Size - 0.75F));
-            _hintFont = new Font(_noteFont, FontStyle.Italic);
-            _captionFont = new Font(Font.FontFamily, 8.25F, FontStyle.Bold);
+            Font = _type.Body;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                     ControlStyles.UserPaint, true);
             try { Icon = Theme.MakeIcon(); }
             catch (Exception) { /* the window keeps its default icon */ }
-            ClientSize = new Size(800, 700);
-            MinimumSize = new Size(720, 620);
+            ClientSize = new Size(1000, 740);
+            MinimumSize = new Size(920, 720);
             StartPosition = FormStartPosition.CenterScreen;
 
             Rectangle saved;
@@ -1932,335 +3539,324 @@ namespace StarX.Launcher
             _poll.Tick += PollGame;
             FormClosing += OnClosing;
 
+            _wheel = new WheelRouter();
+            _wheel.Locate = delegate(Point point)
+            {
+                foreach (NeonScroll scroll in _scrolls)
+                {
+                    if (scroll == null || !scroll.Visible) continue;
+                    if (scroll.Parent != null && !scroll.Parent.Visible) continue;
+                    if (!scroll.IsHandleCreated) continue;
+                    if (scroll.RectangleToScreen(scroll.ClientRectangle).Contains(point)) return scroll;
+                }
+                return null;
+            };
+            _wheel.MenuOpen = AnyComboOpen;
+            Application.AddMessageFilter(_wheel);
+
             LoadState();
         }
+
+        // -- painting the window itself -----------------------------------------------------
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            Rectangle rect = ClientRectangle;
+            if (rect.Width <= 0 || rect.Height <= 0) return;
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (LinearGradientBrush brush = new LinearGradientBrush(rect, Theme.BgDeep, Theme.BgLow, 90F))
+            {
+                ColorBlend blend = new ColorBlend(3);
+                blend.Colors = new Color[] { Theme.BgDeep, Theme.BgMid, Theme.BgLow };
+                blend.Positions = new float[] { 0F, 0.55F, 1F };
+                brush.InterpolationColors = blend;
+                g.FillRectangle(brush, rect);
+            }
+
+            // One very faint accent bloom in the top-right corner. The client rectangle is
+            // the clip, so the ellipse cannot spill onto the frame or a neighbour.
+            float radius = 420F;
+            PointF center = new PointF(rect.Width - 80F, 30F);
+            using (GraphicsPath glowPath = new GraphicsPath())
+            {
+                glowPath.AddEllipse(center.X - radius, center.Y - radius, radius * 2F, radius * 2F);
+                using (PathGradientBrush glow = new PathGradientBrush(glowPath))
+                {
+                    glow.CenterPoint = center;
+                    glow.CenterColor = Color.FromArgb(26, Theme.Accent);
+                    glow.SurroundColors = new Color[] { Color.FromArgb(0, Theme.Accent) };
+                    Region old = g.Clip;
+                    g.SetClip(rect);
+                    g.FillPath(glow, glowPath);
+                    g.Clip = old;
+                }
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyDarkChrome();
+        }
+
+        void ApplyDarkChrome()
+        {
+            if (!IsHandleCreated) return;
+            int on = 1;
+            TryDwm(20, on);
+            TryDwm(35, Theme.ColorRef(Theme.BgDeep));
+            TryDwm(36, Theme.ColorRef(Theme.Text));
+            TryDwm(34, Theme.ColorRef(Theme.CardBorder));
+        }
+
+        void TryDwm(int attribute, int value)
+        {
+            try
+            {
+                int payload = value;
+                DwmSetWindowAttribute(Handle, attribute, ref payload, sizeof(int));
+            }
+            catch (Exception)
+            {
+                // an older build rejects attributes it does not know: the native bar stays
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
         // -- building -----------------------------------------------------------------------
         void BuildWindow()
         {
+            SuspendLayout();
+
             TableLayoutPanel root = new TableLayoutPanel();
+            _root = root;
             root.Dock = DockStyle.Fill;
-            root.BackColor = Theme.Window;
+            root.BackColor = Color.Transparent;
             root.ColumnCount = 1;
-            root.RowCount = 3;
-            root.Padding = new Padding(8, 6, 8, 6);
-            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowCount = 5;
+            root.Margin = new Padding(0);
+            root.Padding = new Padding(0);
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 78F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52F));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 152F));
             Controls.Add(root);
 
-            root.Controls.Add(BuildTop(), 0, 0);
+            _header = new HeaderStrip();
+            _header.Type = _type;
+            _header.Dock = DockStyle.Fill;
+            _header.Margin = new Padding(0);
+            _header.ChangeClicked += delegate { ChooseFolder(); };
+            root.Controls.Add(_header, 0, 0);
 
-            _tabs = new NeonTabControl();
-            _tabs.Dock = DockStyle.Fill;
-            _tabs.Margin = new Padding(0, 6, 0, 6);
-            root.Controls.Add(_tabs, 0, 1);
-            BuildTabs();
+            _hero = new HeroStrip();
+            _hero.Type = _type;
+            _hero.Dock = DockStyle.Fill;
+            _hero.Margin = new Padding(16, 0, 16, 0);
+            root.Controls.Add(_hero, 0, 1);
 
-            root.Controls.Add(BuildBottom(), 0, 2);
+            _tabs = new SegmentedTabs();
+            _tabs.Type = _type;
+            _tabs.Margin = new Padding(16, 8, 0, 0);
+            _tabs.Anchor = AnchorStyles.Left | AnchorStyles.Top;
+            foreach (Tab tab in Config.Tabs) _tabs.AddTitle(tab.Title);
+            _tabs.Height = 36;
+            _tabs.Width = _tabs.PreferredWidth;
+            _tabs.SelectedIndexChanged += delegate { ShowPage(_tabs.SelectedIndex); };
+            root.Controls.Add(_tabs, 0, 2);
 
-            FixWrap();
+            _contentHost = new Panel();
+            _contentHost.Dock = DockStyle.Fill;
+            _contentHost.BackColor = Color.Transparent;
+            _contentHost.Margin = new Padding(16, 4, 16, 6);
+            root.Controls.Add(_contentHost, 0, 3);
+
+            _bottom = new TableLayoutPanel();
+            _bottom.Dock = DockStyle.Fill;
+            _bottom.BackColor = Color.Transparent;
+            _bottom.ColumnCount = 1;
+            _bottom.RowCount = 5;
+            _bottom.AutoSize = false;
+            _bottom.Margin = new Padding(16, 0, 16, 0);
+            _bottom.Padding = new Padding(0, 0, 0, 6);
+            _bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
+            _bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 62F));
+            _bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 22F));
+            _bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 0F));
+            _bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 22F));
+            root.Controls.Add(_bottom, 0, 4);
+
+            _presets = new PresetRow(_type);
+            _presets.Dock = DockStyle.Fill;
+            _presets.Margin = new Padding(0);
+            foreach (Preset preset in Config.Presets)
+            {
+                string title = preset.Title;
+                _presets.AddChip(title, delegate { ApplyPreset(title); });
+            }
+            _bottom.Controls.Add(_presets, 0, 0);
+
+            _playRow = new PlayRow(_type);
+            _playRow.Dock = DockStyle.Fill;
+            _playRow.Margin = new Padding(0);
+            _bottom.Controls.Add(_playRow, 0, 1);
+            _playButton = _playRow.Play;
+            _spotButton = _playRow.Spot;
+            _playButton.Click += delegate { Play(false); };
+            _spotButton.Click += delegate { Play(true); };
+            _tips.SetToolTip(_playButton, "Writes the settings file, swaps in ZX-pending.exe if there is one, then runs ZX.exe play here.");
+            _tips.SetToolTip(_spotButton,
+                "Runs ZZZ - play.cmd: it mirrors the golden saves over the live ones and restarts at the captured spot.");
+            _detailsLink = _playRow.Details;
+            _detailsLink.Activate += delegate { ToggleDetails(); };
+            _tips.SetToolTip(_detailsLink, "The settings file path and the command Play runs.");
+
+            _links = new LinkStrip();
+            _links.Type = _type;
+            _links.Tips = _tips;
+            _links.Dock = DockStyle.Fill;
+            _links.Margin = new Padding(0, 2, 0, 0);
+            _links.Add("Reload", delegate { Reload(); }, "Reads the settings file and the game folder again.");
+            _links.Add("Open logs", delegate { OpenFolder(Path.Combine(Config.VictoryHome, "logs"), "the logs"); },
+                "The layer's logs (%LOCALAPPDATA%\\victory\\logs).");
+            _links.Add("Open saves", delegate { OpenFolder(Path.Combine(Config.VictoryHome, "save-golden"), "the golden saves"); },
+                "%LOCALAPPDATA%\\victory\\save-golden: what the captured-spot launch mirrors over the live saves.");
+            _links.Add("Open game folder", delegate { OpenFolder(_gameDir, "the game folder"); },
+                "The folder that holds ZX.exe.");
+            _links.Add("Open settings file", delegate { OpenSettings(); }, Config.SettingsPath);
+            _bottom.Controls.Add(_links, 0, 2);
+
+            _details = new DetailsPane();
+            _details.Type = _type;
+            _details.Dock = DockStyle.Fill;
+            _details.Margin = new Padding(0, 6, 0, 4);
+            _details.Visible = false;
+            _bottom.Controls.Add(_details, 0, 3);
+
+            _status = new FooterStatus();
+            _status.Type = _type;
+            _status.Dock = DockStyle.Fill;
+            _status.Margin = new Padding(0);
+            _bottom.Controls.Add(_status, 0, 4);
+
+            BuildPages();
+            AddButtonSurrounds();
+
+            AcceptButton = _playButton;
+            ResumeLayout(true);
         }
 
-        Control BuildTop()
+        void AddButtonSurrounds()
         {
-            TableLayoutPanel top = new TableLayoutPanel();
-            top.AutoSize = true;
-            top.Dock = DockStyle.Top;
-            top.BackColor = Theme.Window;
-            top.ColumnCount = 2;
-            top.RowCount = 2;
-            top.Margin = new Padding(0);
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            top.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            top.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-            Label heading = new Label();
-            heading.Text = "Settings for the next run";
-            heading.AutoSize = true;
-            heading.BackColor = Theme.Window;
-            heading.ForeColor = Theme.Text;
-            heading.Font = _headingFont;
-            heading.Margin = new Padding(0, 0, 8, 2);
-            top.Controls.Add(heading, 0, 0);
-            top.SetColumnSpan(heading, 2);
-
-            _folderLabel = new Label();
-            _folderLabel.AutoSize = true;
-            _folderLabel.BackColor = Theme.Window;
-            _folderLabel.ForeColor = Theme.Text;
-            _folderLabel.MaximumSize = new Size(600, 0);
-            _folderLabel.Margin = new Padding(0, 6, 8, 0);
-            top.Controls.Add(_folderLabel, 0, 1);
-
-            Button choose = new NeonButton();
-            choose.Text = "Choose...";
-            choose.AutoSize = true;
-            choose.Anchor = AnchorStyles.Right;
-            choose.Margin = new Padding(0, 3, 0, 0);
-            choose.Click += delegate { ChooseFolder(); };
-            _tips.SetToolTip(choose, "The folder that holds ZX.exe.");
-            top.Controls.Add(choose, 1, 1);
-
-            return top;
+            _buttons.Clear();
+            _buttons.Add(_playButton);
+            _buttons.Add(_spotButton);
+            foreach (Control control in _presets.Controls)
+            {
+                NeonButton chip = control as NeonButton;
+                if (chip != null) _buttons.Add(chip);
+            }
         }
 
         /// <summary>One page per tab in the layout, in its order; each page scrolls a stack of
         /// section cards, and every card's rows come from that section.</summary>
-        void BuildTabs()
+        void BuildPages()
         {
-            foreach (Tab tab in Config.Tabs)
+            _pages = new Panel[Config.Tabs.Length];
+            _scrolls = new NeonScroll[Config.Tabs.Length];
+            for (int i = 0; i < Config.Tabs.Length; i++)
             {
-                TabPage page = new TabPage(tab.Title);
-                page.BackColor = Theme.Window;
-                page.UseVisualStyleBackColor = false;
+                Tab tab = Config.Tabs[i];
+                Panel page = new Panel();
+                page.Dock = DockStyle.Fill;
+                page.BackColor = Color.Transparent;
                 page.Padding = new Padding(0);
                 page.Margin = new Padding(0);
+                page.Visible = i == 0;
 
-                Panel scroll = new Panel();
+                NeonScroll scroll = new NeonScroll();
                 scroll.Dock = DockStyle.Fill;
-                scroll.BackColor = Theme.Window;
-                scroll.AutoScroll = true;
-                scroll.Padding = new Padding(5, 6, 5, 0);
-                scroll.SizeChanged += delegate { FixWrap(); };
+                scroll.Margin = new Padding(0);
 
-                TableLayoutPanel groups = new TableLayoutPanel();
-                groups.Dock = DockStyle.Top;
-                groups.AutoSize = true;
-                groups.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-                groups.BackColor = Theme.Window;
-                groups.ColumnCount = 1;
-                groups.RowCount = Math.Max(1, tab.Sections.Length);
-                groups.Margin = new Padding(0);
-                groups.Padding = new Padding(0);
-                groups.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
+                StackPanel stack = new StackPanel();
                 foreach (Section section in tab.Sections)
                 {
-                    groups.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                    groups.Controls.Add(BuildSection(section), 0, groups.Controls.Count);
+                    stack.Controls.Add(new SectionCard(section, _type, MakeCombo));
                 }
+                scroll.SetContent(stack);
 
-                scroll.Controls.Add(groups);
                 page.Controls.Add(scroll);
-                _tabs.TabPages.Add(page);
+                _contentHost.Controls.Add(page);
+                _pages[i] = page;
+                _scrolls[i] = scroll;
             }
-            _tabs.FitToTitles();
+            if (_pages.Length > 0) ShowPage(0);
         }
 
-        Control BuildSection(Section section)
+        NeonCombo MakeCombo(Row row)
         {
-            NeonPanel box = new NeonPanel();
-            box.Caption = section.Title;
-            box.CaptionFont = _captionFont;
-            box.Glow = true;
-            box.AutoSize = true;
-            box.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            box.Dock = DockStyle.Top;
-            box.Padding = new Padding(11, 23, 11, 9);
-            box.Margin = new Padding(0, 0, 0, 8);
-
-            TableLayoutPanel table = new TableLayoutPanel();
-            table.Dock = DockStyle.Top;
-            table.AutoSize = true;
-            table.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            table.BackColor = Theme.Panel;
-            table.ColumnCount = 2;
-            table.Padding = new Padding(0);
-            table.Margin = new Padding(0);
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 250));
-            table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-
-            int row = 0;
-            if (!string.IsNullOrEmpty(section.Hint))
+            NeonCombo combo = new NeonCombo();
+            combo.Font = _type.Body;
+            combo.Tag = row;
+            combo.SelectedIndexChanged += ChoiceChanged;
+            int width = 250;
+            foreach (Choice choice in row.Choices)
             {
-                Label hint = MakeNote(section.Hint, true);
-                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                table.Controls.Add(hint, 0, row);
-                table.SetColumnSpan(hint, 2);
-                row++;
+                width = Math.Max(width, Theme.Measure(choice.Text, _type.Body) + 34);
             }
-            foreach (Row setting in section.Rows)
+            combo.DropDownWidth = width;
+            combo.DropDownHeight = Math.Min(420, (row.Choices.Length + 1) * 20 + 8);
+            _combos[row.Key] = combo;
+            return combo;
+        }
+
+        void ShowPage(int index)
+        {
+            for (int i = 0; i < _pages.Length; i++)
             {
-                Label label = new Label();
-                label.Text = setting.Label;
-                label.AutoSize = true;
-                label.BackColor = Theme.Panel;
-                label.ForeColor = Theme.Text;
-                label.Anchor = AnchorStyles.Left;
-                label.Margin = new Padding(0, 7, 10, 2);
-
-                ComboBox combo = new NeonCombo();
-                combo.DropDownStyle = ComboBoxStyle.DropDownList;
-                combo.Width = 250;
-                combo.Anchor = AnchorStyles.Left;
-                combo.Margin = new Padding(0, 4, 0, 2);
-                combo.Tag = setting;
-                combo.SelectedIndexChanged += ChoiceChanged;
-                _combos[setting.Key] = combo;
-
-                Label note = MakeNote(setting.Note, false);
-
-                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                table.Controls.Add(label, 0, row);
-                table.Controls.Add(combo, 1, row);
-                table.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                table.Controls.Add(note, 0, row + 1);
-                table.SetColumnSpan(note, 2);
-                row += 2;
+                _pages[i].Visible = i == index;
             }
-            table.RowCount = Math.Max(1, row);
-
-            box.Controls.Add(table);
-            return box;
-        }
-
-        Label MakeNote(string text, bool hint)
-        {
-            Label note = new Label();
-            note.Text = text;
-            note.AutoSize = true;
-            note.BackColor = Theme.Panel;
-            note.ForeColor = Theme.Muted;
-            note.Font = hint ? _hintFont : _noteFont;
-            note.MaximumSize = new Size(640, 0);
-            note.Margin = new Padding(0, 0, 0, 6);
-            _notes.Add(note);
-            return note;
-        }
-
-        Control BuildBottom()
-        {
-            TableLayoutPanel bottom = new TableLayoutPanel();
-            bottom.AutoSize = true;
-            bottom.Dock = DockStyle.Top;
-            bottom.BackColor = Theme.Window;
-            bottom.ColumnCount = 1;
-            bottom.RowCount = 5;
-            bottom.Margin = new Padding(0);
-            bottom.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // presets
-            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // Play
-            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // the tool buttons
-            bottom.RowStyles.Add(new RowStyle(SizeType.Absolute, 92)); // the preview
-            bottom.RowStyles.Add(new RowStyle(SizeType.AutoSize));   // the status line
-
-            // Presets come from the layout, in its order: one button per entry, no more.
-            FlowLayoutPanel presets = new FlowLayoutPanel();
-            presets.AutoSize = true;
-            presets.WrapContents = false;
-            presets.BackColor = Theme.Window;
-            presets.Margin = new Padding(0, 0, 0, 4);
-            Label presetsLabel = new Label();
-            presetsLabel.Text = "Start from";
-            presetsLabel.AutoSize = true;
-            presetsLabel.BackColor = Theme.Window;
-            presetsLabel.ForeColor = Theme.Muted;
-            presetsLabel.Margin = new Padding(0, 5, 6, 0);
-            presets.Controls.Add(presetsLabel);
-            foreach (Preset preset in Config.Presets)
+            if (index >= 0 && index < _scrolls.Length)
             {
-                Button button = new NeonButton();
-                button.Text = preset.Title;
-                button.AutoSize = true;
-                button.Margin = new Padding(2, 2, 0, 0);
-                string title = preset.Title;
-                button.Click += delegate { ApplyPreset(title); };
-                presets.Controls.Add(button);
+                _scrolls[index].Relayout();
+                _scrolls[index].Invalidate();
             }
-            bottom.Controls.Add(presets, 0, 0);
-
-            FlowLayoutPanel playRow = new FlowLayoutPanel();
-            playRow.AutoSize = true;
-            playRow.WrapContents = false;
-            playRow.BackColor = Theme.Window;
-            playRow.Margin = new Padding(0, 0, 0, 4);
-
-            _playButton = new NeonButton();
-            _playButton.Text = "Play";
-            _playButton.Size = new Size(96, 30);
-            _playButton.Margin = new Padding(0, 0, 6, 0);
-            _playButton.Click += delegate { Play(false); };
-            _tips.SetToolTip(_playButton, "Writes the settings file, swaps in ZX-pending.exe if there is one, then runs ZX.exe play here.");
-            playRow.Controls.Add(_playButton);
-
-            _spotButton = new NeonButton();
-            _spotButton.Text = "Play from the captured spot";
-            _spotButton.AutoSize = true;
-            _spotButton.Height = 30;
-            _spotButton.Margin = new Padding(0, 0, 0, 0);
-            _spotButton.Click += delegate { Play(true); };
-            _tips.SetToolTip(_spotButton,
-                "Runs ZZZ - play.cmd: it mirrors the golden saves over the live ones and restarts at the captured spot.");
-            playRow.Controls.Add(_spotButton);
-
-            bottom.Controls.Add(playRow, 0, 1);
-
-            FlowLayoutPanel tools = new FlowLayoutPanel();
-            tools.AutoSize = true;
-            tools.WrapContents = false;
-            tools.BackColor = Theme.Window;
-            tools.Margin = new Padding(0, 0, 0, 4);
-
-            AddTool(tools, "Reload", delegate { Reload(); }, "Reads the settings file and the game folder again.");
-            AddTool(tools, "Open logs", delegate { OpenFolder(Path.Combine(Config.VictoryHome, "logs"), "the logs"); },
-                "The layer's logs (%LOCALAPPDATA%\\victory\\logs).");
-            AddTool(tools, "Open saves", delegate { OpenFolder(Path.Combine(Config.VictoryHome, "save-golden"), "the golden saves"); },
-                "%LOCALAPPDATA%\\victory\\save-golden: what the captured-spot launch mirrors over the live saves.");
-            AddTool(tools, "Open game folder", delegate { OpenFolder(_gameDir, "the game folder"); },
-                "The folder that holds ZX.exe.");
-            AddTool(tools, "Open settings file", delegate { OpenSettings(); },
-                Config.SettingsPath);
-
-            bottom.Controls.Add(tools, 0, 2);
-
-            NeonPanel previewFrame = new NeonPanel();
-            previewFrame.Glow = false;
-            previewFrame.BorderColor = Theme.DimBorder;
-            previewFrame.BackColor = Theme.Preview;
-            previewFrame.Padding = new Padding(1);
-            previewFrame.Dock = DockStyle.Fill;
-            previewFrame.Margin = new Padding(0, 2, 0, 4);
-
-            _preview = new TextBox();
-            _preview.Multiline = true;
-            _preview.ReadOnly = true;
-            _preview.WordWrap = false;
-            _preview.ScrollBars = ScrollBars.Both;
-            _preview.Dock = DockStyle.Fill;
-            _preview.Font = new Font("Consolas", 8.25F);
-            _preview.BackColor = Theme.Preview;
-            _preview.ForeColor = Theme.PreviewText;
-            _preview.BorderStyle = BorderStyle.None;
-            _preview.Margin = new Padding(0);
-            previewFrame.Controls.Add(_preview);
-            bottom.Controls.Add(previewFrame, 0, 3);
-
-            _status = new Label();
-            _status.AutoSize = false;
-            _status.Dock = DockStyle.Fill;
-            _status.Height = 18;
-            _status.BackColor = Theme.Window;
-            _status.ForeColor = Theme.PreviewText;
-            _status.TextAlign = ContentAlignment.MiddleLeft;
-            _status.AutoEllipsis = true;
-            _status.Margin = new Padding(0, 0, 0, 0);
-            bottom.Controls.Add(_status, 0, 4);
-
-            return bottom;
         }
 
-        void AddTool(FlowLayoutPanel row, string text, EventHandler click, string tip)
+        void ToggleDetails()
         {
-            Button button = new NeonButton();
-            button.Text = text;
-            button.AutoSize = true;
-            button.Margin = new Padding(0, 0, 4, 0);
-            button.Click += click;
-            _tips.SetToolTip(button, tip);
-            row.Controls.Add(button);
+            _detailsOpen = !_detailsOpen;
+            _details.Visible = _detailsOpen;
+            _bottom.RowStyles[3].Height = _detailsOpen ? 130F : 0F;
+            if (_root != null) _root.RowStyles[4].Height = _detailsOpen ? 282F : 152F;
+            _detailsLink.Expanded = _detailsOpen;
+            _detailsLink.Invalidate();
+            _bottom.PerformLayout();
+            PerformLayout();
+            RefreshSurrounds();
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            RefreshSurrounds();
+        }
+
+        void RefreshSurrounds()
+        {
+            if (!IsHandleCreated) return;
+            foreach (NeonButton button in _buttons)
+            {
+                if (button == null || !button.IsHandleCreated) continue;
+                Point at = PointToClient(button.PointToScreen(Point.Empty));
+                button.SurroundColor = Theme.BackgroundAt(at.Y + button.Height / 2, ClientSize.Height);
+                button.Invalidate();
+            }
         }
 
         void ThemeTips()
@@ -2269,37 +3865,35 @@ namespace StarX.Launcher
             _tips.Popup += delegate(object sender, PopupEventArgs e)
             {
                 string text = _tips.GetToolTip(e.AssociatedControl) ?? string.Empty;
-                Size size = TextRenderer.MeasureText(text, Font, new Size(420, 1000),
+                Size size = TextRenderer.MeasureText(text, _type.Note, new Size(420, 1000),
                     TextFormatFlags.WordBreak);
                 e.ToolTipSize = new Size(size.Width + 16, size.Height + 12);
             };
             _tips.Draw += delegate(object sender, DrawToolTipEventArgs e)
             {
-                using (SolidBrush fill = new SolidBrush(Theme.Panel))
+                using (SolidBrush fill = new SolidBrush(Theme.CardBottom))
                 {
                     e.Graphics.FillRectangle(fill, e.Bounds);
                 }
-                using (Pen edge = new Pen(Theme.DimBorder))
+                using (Pen edge = new Pen(Theme.CardBorder))
                 {
                     e.Graphics.DrawRectangle(edge, 0, 0, e.Bounds.Width - 1, e.Bounds.Height - 1);
                 }
                 Rectangle textRect = new Rectangle(e.Bounds.X + 8, e.Bounds.Y + 6,
                     Math.Max(0, e.Bounds.Width - 16), Math.Max(0, e.Bounds.Height - 12));
-                TextRenderer.DrawText(e.Graphics, e.ToolTipText, Font, textRect, Theme.Text,
+                TextRenderer.DrawText(e.Graphics, e.ToolTipText, _type.Note, textRect, Theme.Text,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
                     TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
             };
         }
 
-        void FixWrap()
+        bool AnyComboOpen()
         {
-            int width = ClientSize.Width;
-            if (width <= 0) width = 800;
-            int wrap = Math.Max(320, width - 110);
-            foreach (Label note in _notes)
+            foreach (ComboBox combo in _combos.Values)
             {
-                if (note.MaximumSize.Width != wrap) note.MaximumSize = new Size(wrap, 0);
+                if (combo.DroppedDown) return true;
             }
+            return false;
         }
 
         // -- state --------------------------------------------------------------------------
@@ -2318,8 +3912,9 @@ namespace StarX.Launcher
 
             _gameDir = Config.FindGameDir(_ini.Get("game_dir"));
             _lastPreset = _ini.Get("last_preset");
+            _presets.SetSelected(_lastPreset);
             UpdateFolderLabel();
-            UpdatePreview();
+            UpdateDetails();
 
             if (Config.LayoutError != null)
             {
@@ -2331,11 +3926,12 @@ namespace StarX.Launcher
             }
             else if (!string.IsNullOrEmpty(_lastPreset))
             {
-                Status("Ready. Last preset: " + _lastPreset + ".");
+                Status("Ready \u00B7 settings go to " + Config.SettingsFolderLabel +
+                    " \u00B7 last preset: " + _lastPreset);
             }
             else
             {
-                Status("Ready. Settings go to " + Config.SettingsPath + ".");
+                Status("Ready \u00B7 settings go to " + Config.SettingsFolderLabel);
             }
         }
 
@@ -2379,7 +3975,7 @@ namespace StarX.Launcher
             Choice choice = combo.SelectedItem as Choice;
             if (row == null || choice == null) return;
             _values[row.Key] = choice.Value;
-            UpdatePreview();
+            UpdateDetails();
             _saveTimer.Stop();
             _saveTimer.Start();
         }
@@ -2387,30 +3983,34 @@ namespace StarX.Launcher
         void UpdateFolderLabel()
         {
             bool ok = !string.IsNullOrEmpty(_gameDir) && File.Exists(Path.Combine(_gameDir, Config.ExeName));
+            _header.Folder = ok ? _gameDir : "No game folder \u2014 choose the folder with " + Config.ExeName;
+            _header.FolderOk = ok;
+            _header.Invalidate();
+        }
+
+        void UpdateDetails()
+        {
+            if (_details == null) return;
+            StringBuilder sb = new StringBuilder();
+            sb.Append("settings  ").Append(Theme.ForHumans(Config.SettingsPath)).Append("\r\n");
+            bool ok = !string.IsNullOrEmpty(_gameDir) && File.Exists(Path.Combine(_gameDir, Config.ExeName));
             if (ok)
             {
-                _folderLabel.Text = "Game folder: " + _gameDir;
-                _folderLabel.ForeColor = Theme.Text;
+                sb.Append("\r\nplay      \"").Append(Path.Combine(_gameDir, Config.ExeName)).Append("\" play\r\n");
+                sb.Append("\r\nspot      cd /d \"").Append(_gameDir).Append("\"  &&  cmd /c \"").Append(Config.SpotCmd).Append("\"");
             }
             else
             {
-                _folderLabel.Text = "No game folder with " + Config.ExeName + " - choose it.";
-                _folderLabel.ForeColor = Theme.Accent;
+                sb.Append("\r\nplay      choose the game folder first");
             }
-        }
-
-        void UpdatePreview()
-        {
-            if (_preview == null) return;
-            _preview.Text = Config.PreviewText(_gameDir, _values);
+            _details.Body = sb.ToString();
+            _details.Invalidate();
         }
 
         void Status(string text, bool error)
         {
             if (_status == null) return;
-            _status.Text = text;
-            _status.ForeColor = error ? Theme.Text : Theme.PreviewText;
-            _status.BackColor = error ? Theme.ErrorBack : Theme.Window;
+            _status.Set(text, error);
         }
 
         void Status(string text)
@@ -2459,7 +4059,7 @@ namespace StarX.Launcher
                 // or the next SaveIni would write this window's older copy and drop those keys.
                 _ini = IniDocument.Read(Config.IniPath);
             }
-            UpdatePreview();
+            UpdateDetails();
             if (loud)
             {
                 string missing = MissingPromptAtlas();
@@ -2517,6 +4117,7 @@ namespace StarX.Launcher
                 // The file is the new truth: every visible selection is re-derived from it,
                 // so a partial preset shows the combination it actually produced.
                 RederiveFromFile();
+                _presets.SetSelected(title);
                 Status(title + " preset applied; settings written to " + Config.SettingsPath + ". Tweak any row after it.");
             }
         }
@@ -2530,6 +4131,7 @@ namespace StarX.Launcher
             _suppress = true;
             foreach (Row row in Config.Rows) RefreshCombo(row);
             _suppress = false;
+            UpdateDetails();
             if (warning != null) Status(warning, true);
         }
 
@@ -2572,7 +4174,7 @@ namespace StarX.Launcher
                     _ini.Set("game_dir", chosen);
                     SaveIni();
                     UpdateFolderLabel();
-                    UpdatePreview();
+                    UpdateDetails();
                     Status("Game folder: " + chosen);
                 }
             }
@@ -2593,7 +4195,7 @@ namespace StarX.Launcher
             _suppress = false;
             _gameDir = Config.FindGameDir(_ini.Get("game_dir"));
             UpdateFolderLabel();
-            UpdatePreview();
+            UpdateDetails();
             Status(warning != null ? warning : "Reloaded " + Config.SettingsPath + ".", warning != null);
         }
 
@@ -2822,6 +4424,30 @@ namespace StarX.Launcher
                 MessageBox.Show(this, "Could not write " + Config.SettingsPath + ":\r\n" + error,
                     "StarX panel", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        // -- keyboard -----------------------------------------------------------------------
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Escape && !AnyComboOpen())
+            {
+                Close();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_wheel != null) Application.RemoveMessageFilter(_wheel);
+                _tips.Dispose();
+                _saveTimer.Dispose();
+                _poll.Dispose();
+                _type.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }
