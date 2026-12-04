@@ -50,13 +50,16 @@ canvas span of one sprite and the minimum x over every emitted shape's bounds. I
 composed movie passes `--size`, the key box ladders 54 -> 50 -> 46 and then the badge
 36 -> 32, printing each attempt's size.
 
-`--both-diagonal` is `--both` on the row's full width. The badge's box is the slot's
-upper-left corner (x 0..48, top edge at y 2) and the key art's box its lower-right (60x60,
-bottom edge at y 62, right edge 2 units before the text column at x 114), so the two only
-compete along x and each is 1.33x and 1.11x the `--both-wide` box. Nothing is drawn at
-negative x and nothing reaches the neighbouring prompt's text. If the composed movie
-passes `--size`, the key box ladders 60 -> 56 -> 52 and then the badge 48 -> 44, then the
-shoulder letters and centre dots drop, printing each attempt's size.
+`--both-diagonal` is `--both` as a slot-safe diagonal. A list prompt's label begins at
+the slot's own right edge, x 64, not after the spare units, and one sprite serves both
+list and action prompts, so x 64 is a hard ceiling for every sprite: nothing is drawn at
+x >= 62. The badge's box is the slot's upper-left 22x22 (x 0..22, y 1..23, a circle of
+r 11 at (11,12)) and the key art's box its lower-right 42x42 (x 20..62, y 21..63). The
+boxes overlap in x 20..22 and y 21..23, but the badge's ink there lies outside its circle
+(at y 22 the r 11 circle spans x 6.4..15.6), so the two shapes stay apart; the badge's
+rightmost ink below y 21 is checked against the key's leftmost ink at that height. If the
+composed movie passes `--size`, the key box ladders 42 -> 40 -> 38 and then the badge
+22 -> 20, then the shoulder letters and centre dots drop, printing each attempt's size.
 
 The result is written next to its input and is the user's own derived file; it never
 belongs in the repository (it carries the retail movie's AS3 bytecode).
@@ -979,15 +982,15 @@ WIDE_KEY_W = 54.0
 WIDE_TARGET = RETAIL_SIZE - 256   # 27892: under the stream, with room to spare
 
 # --both-diagonal: the badge takes the slot's upper-left corner and the key art the
-# lower-right one, so the two no longer have to fit side by side inside 64 units. The
-# spare units after the slot run to x 114, where the next prompt's text begins, and the
-# 33 before it belong to the previous prompt's text, so x 0 is the left edge either way.
-DIAG_TEXT_X = CANVAS + SLOT_AFTER   # 114: the next prompt's text begins here
-DIAG_GAP = 4.0         # clear canvas px between the badge box and the key box
-DIAG_MARGIN = 2.0      # clear canvas px before the text column, and above/below the art
-DIAG_BADGE_W = 48.0    # badge box, canvas px: x 0..48, top edge at DIAG_MARGIN
-DIAG_KEY_W = 60.0      # key art box, canvas px
-DIAG_KEY_H = 60.0      # the canvas is 64 tall; DIAG_MARGIN clear above and below
+# lower-right one, so neither has to fit beside the other inside the 64 units. A list
+# prompt's label starts at the slot's right edge (x 64) and the same sprite is used
+# there and in action prompts, so x 64 is a hard ceiling: the key box ends at x 62.
+DIAG_BADGE_W = 22.0    # badge box, canvas px: x 0..22
+DIAG_BADGE_Y = 1.0     # badge box top edge; the box is square, so y 1..23
+DIAG_KEY_W = 42.0      # key art box, canvas px: x 20..62
+DIAG_KEY_H = 42.0      # y 21..63, one unit above the canvas' bottom edge
+DIAG_KEY_R = CANVAS - 2.0   # 62: key box right edge, 2 units clear of the label at 64
+DIAG_KEY_B = CANVAS - 1.0   # 63: key box bottom edge
 DIAG_TARGET = RETAIL_SIZE - 256   # 27892, the same reserve as --both-wide
 KEY_CY = SOURCE_H / 2 * K         # 32: the canvas y fit_layers centres art on
 
@@ -1132,8 +1135,8 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
     pad. `both` draws the pad badge beside the key art and shares every identical shape
     between sprites; `box`, `letters` and `dots` are the --both fallbacks. `wide` is the
     --both-wide layout: badge x 0..`badge_w`, key art x WIDE_KEY_X.. at `box` wide.
-    `diag` is the --both-diagonal layout: badge x 0..`badge_w` near the slot's top edge,
-    key art bottom-aligned in the canvas and ending DIAG_MARGIN before DIAG_TEXT_X.
+    `diag` is the --both-diagonal layout: badge x 0..`badge_w` at the slot's top edge,
+    key art `box` x DIAG_KEY_H in the slot's lower-right, right edge at DIAG_KEY_R.
     `spans` maps glyph -> (badge x0, badge x1, key x0, key x1) in canvas px, and `bounds`
     is (min x, max x, shapes) over every emitted shape.
     """
@@ -1184,10 +1187,10 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
             if diag:
                 kw = (x1 - x0) * K
                 kh = (y1 - y0) * K
-                key_x = DIAG_TEXT_X - DIAG_MARGIN - kw
-                bw = min(badge_w, key_x - DIAG_GAP)
-                badge = badge_wide(badge, bw, badge_dx, cy=DIAG_MARGIN + bw / 2)
-                key = shift_y(key, ((CANVAS - DIAG_MARGIN - kh / 2) - KEY_CY) / K)
+                key_x = DIAG_KEY_R - kw
+                badge = badge_wide(badge, badge_w, badge_dx,
+                                   cy=DIAG_BADGE_Y + badge_w / 2)
+                key = shift_y(key, ((DIAG_KEY_B - kh / 2) - KEY_CY) / K)
             else:
                 key_x = WIDE_KEY_X if wide else KEY_X
             bid = shape_id(canvas_layers(badge), K, 0.0)
@@ -1244,8 +1247,8 @@ def main(argv):
                     help="pad badge and key art side by side, at the size the prompt row "
                          "can take (badge x 0..36, key art x 40..94)")
     ap.add_argument("--both-diagonal", action="store_true",
-                    help="pad badge in the slot's upper-left, key art in the lower-right "
-                         "(badge x 0..48, key art 60x60 ending 2 units before x 114)")
+                    help="slot-safe diagonal: pad badge in the slot's upper-left "
+                         "(x 0..22), key art in the lower-right (42x42, right edge x 62)")
     a = ap.parse_args(argv)
     if a.carved:
         retail = open(a.rpf, "rb").read()
@@ -1270,20 +1273,20 @@ def main(argv):
             if len(movie) <= BOTH_TARGET:
                 break
     elif diag:
-        steps = [(DIAG_KEY_W, DIAG_BADGE_W), (DIAG_KEY_W - 4, DIAG_BADGE_W),
-                 (DIAG_KEY_W - 8, DIAG_BADGE_W), (DIAG_KEY_W - 8, DIAG_BADGE_W - 4)]
-        steps.append((DIAG_KEY_W - 8, DIAG_BADGE_W - 4, False))
-        steps.append((DIAG_KEY_W - 8, DIAG_BADGE_W - 4, False, False))
+        steps = [(DIAG_KEY_W, DIAG_BADGE_W), (DIAG_KEY_W - 2, DIAG_BADGE_W),
+                 (DIAG_KEY_W - 4, DIAG_BADGE_W), (DIAG_KEY_W - 4, DIAG_BADGE_W - 2)]
+        steps.append((DIAG_KEY_W - 4, DIAG_BADGE_W - 2, False))
+        steps.append((DIAG_KEY_W - 4, DIAG_BADGE_W - 2, False, False))
         for kw, bw, *flags in steps:
             letters = flags[0] if flags else True
             dots = flags[1] if len(flags) > 1 else True
             movie, rows, notes, nshapes, spans, bounds = build(
                 retail, font, bindings, True, box=kw, letters=letters, dots=dots,
                 diag=True, badge_w=bw)
-            print("mode=both-diagonal key art box %gx%g badge %g wide%s%s: %d bytes"
+            print("mode=both-diagonal slot-safe key art box %gx%g badge %g wide%s%s: %d bytes"
                   % (kw, DIAG_KEY_H, bw, "" if letters else " (no shoulder letters)",
                      "" if dots else " (no centre dots)", len(movie)))
-            if len(movie) <= DIAG_TARGET:
+            if len(movie) <= min(DIAG_TARGET, a.size):
                 break
     elif wide:
         steps = [(WIDE_KEY_W, WIDE_BADGE_W), (WIDE_KEY_W - 4, WIDE_BADGE_W),

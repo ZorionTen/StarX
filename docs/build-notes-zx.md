@@ -448,19 +448,31 @@ drawn size is a placement matrix in the movie, not the artwork's pixels. Anythin
 changes per device or per label has to be composed at build time.
 
 So the composite is sized at build time instead. `tools/gfx_input_icons.py
---both-diagonal` puts the pad badge in the slot's upper-left (48×48 at x 0..48, y 2) and
-the key art in its lower-right (60×60, right edge 2 units before the text column at
-x 114), instead of the two sharing 64 units side by side. Measured on the emitted
-`DefineShape3` bounds:
+--both-diagonal` stacks the pad badge over the key art instead of sharing the 64 units
+side by side.
 
-| layout | badge | key art | span | clear of text |
+The first attempt used the spare units after the slot (badge 48x48 at the slot's
+upper-left, key art 60x60 ending at x 112, before the x 114 the row was thought to leave
+for the text). That is wrong for **list** prompts: their label starts at the slot's own
+right edge, x 64, not after the spare units, and one sprite is used by both list and
+action prompts. The keycap covered the label's first letter. So x 64 is a hard ceiling
+and the diagonal is now slot-safe: nothing is drawn at x >= 62.
+
+| layout | badge | key art | span | clear of x 64 |
 |---|---|---|---|---|
-| `--both` | 26×26 | 34×34 | 1..63 | 51 u |
-| `--both-wide` | 36×36 | 54×54 | 0..94 | 20 u |
-| `--both-diagonal` | 48×48 | 60×60 | 0..112 | 2 u |
+| `--both` | 26x26 | 34x34 | 1..63 | 1 u |
+| `--both-wide` | 36x36 | 54x54 | 0..94 | overlaps |
+| `--both-diagonal` (slot-safe) | 22x22 | 42x42 | 0..62 | 2 u |
 
-All three fit the 28148-byte stream (24092 unpadded for the diagonal, 4056 spare), so
-the cap is not what limits the size — the 64-unit height and the text column are.
+The badge box is the slot's upper-left 22x22 (x 0..22, y 1..23, circle r 11 at (11,12)),
+the key box its lower-right 42x42 (x 20..62, y 21..63). The boxes overlap in x 20..22 and
+y 21..23, but the badge's ink there is outside its circle, so the shapes stay apart:
+measured over all 38 prompts, the closest badge/key ink is 3.6 px (the Menu bars against
+the ESC keycap's rounded corner) and the badge's deepest ink in the shared y 21..23 band
+ends at x 17.9 against key ink starting at x 23.0. 23547 unpadded, 4601 under the cap;
+the size ladder (key 42 -> 40 -> 38, then badge 22 -> 20, then shoulder letters/centre
+dots) is not reached. The same ladder is why the 64-unit height is not the limit either.
+
 Deployed as `%LOCALAPPDATA%\victory\input_icons_kbm.gfx` (the previous file kept as
 `input_icons_kbm.bothwide-prev.gfx`).
 
