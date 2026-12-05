@@ -15,7 +15,7 @@ LAUNCHER=${LAUNCHER:-"$GAME/ZZZ - play.cmd"}
 # The golden save tree stays where it was captured; the Darner build keeps its live
 # data (saves, settings, logs) under DARNER_HOME, which the launchers set.
 VICTORY=${VICTORY_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/victory}
-DARNER_HOME=${DARNER_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/zx-darner}
+DARNER_HOME=${DARNER_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/darner}
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 fail=0
 bad() { printf '  FAIL %s\n' "$*"; fail=$((fail + 1)); }

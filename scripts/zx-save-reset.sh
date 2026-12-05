@@ -17,7 +17,7 @@ set -euo pipefail
 # The live data (saves, settings, logs) is the Darner build's DARNER_HOME; the golden
 # tree stays where it was captured.
 VICTORY="${VICTORY_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/victory}"
-DARNER_HOME="${DARNER_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/zx-darner}"
+DARNER_HOME="${DARNER_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/darner}"
 DATA="$DARNER_HOME/data"
 [ -d "$DATA" ] || { echo "zx-save: no data directory at $DATA" >&2; exit 1; }
 PROFILE=$(find "$DATA" -maxdepth 1 -mindepth 1 -type d -name '[0-9A-F]*' | head -1)
