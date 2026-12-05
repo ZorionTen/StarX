@@ -24,6 +24,11 @@ pub struct KnownBuild {
     pub required_files: &'static [RequiredFile],
     /// Checked offsets for the keyboard prompt hook.
     pub key_prompts: prompts::HookOffsets,
+    /// The stream the title's prompt icons come from: the archive beside the
+    /// executable, and the byte offset in it. A file served there instead
+    /// (`DARNER_REPLACE_STREAMS`) is a prompt atlas of the user's own, with
+    /// its own icons, and the hook must not draw over it.
+    pub prompt_icons_stream: (&'static str, u64),
     /// The title's graphics heap, for `DARNER_HEAP_TWIN` (`None`: not known
     /// for this build, the switch does nothing).
     pub graphics_heap: Option<GraphicsHeap>,
@@ -168,6 +173,11 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
         movie_address_builder: prompts::PointerOffset(0x62f_3388),
         string_assign: prompts::CodeOffset(0xeb_ba60),
     },
+    // The icon movie (Series 1.0.2.1): 28 KB of the prompt icons, at this
+    // offset of `data.rpf`. A file served there instead
+    // (`DARNER_REPLACE_STREAMS`) is a prompt atlas of the user's own, with
+    // its own icons, and the hook must not draw over it.
+    prompt_icons_stream: ("data.rpf", 293_433_344),
     // 185 MB in five parts; the first two (10 MB and 1 MB) keep their
     // treatment, the last three are the transient pool, the per-frame arenas
     // and the constant heaps the card reads.
@@ -281,6 +291,8 @@ mod tests {
                 assert!(!patch.write.is_empty(), "{}", patch.name);
                 assert_eq!(patch.expect.len(), patch.write.len(), "{}", patch.name);
             }
+            let (archive, offset) = build.prompt_icons_stream;
+            assert!(archive.ends_with(".rpf") && offset > 0, "{}", build.label);
             if let Some(cbv) = build.cbv_align {
                 // Same-length swaps; detours long enough for a 5-byte jump.
                 for p in cbv.pool.iter().chain(cbv.heap_shifts).chain([&cbv.view_block]) {

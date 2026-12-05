@@ -82,9 +82,22 @@ pub const BARRIERS: u32 = 256;
 pub const MODULE: u32 = DEAD | FOLD | REUSE | FACTS | LOADS | LICM | BARRIERS;
 /// Every pass.
 pub const ALL: u32 = MODULE | FIRST | WIDE;
-/// The passes that run when nothing says which: every one, [`WIDE`] too
-/// (2026-12-02: -0.25 ms of an RTX 2080 Ti's replayed frame; `447` leaves it out).
-pub const DEFAULT: u32 = ALL;
+/// The passes that run when nothing says which: every one but [`WIDE`], left
+/// out here as in the tree this came from (`DARNER_SHADER_OPT=511` asks for it;
+/// that tree measured no gain for it while on an RTX 2080 Ti it took 0.25 ms
+/// off a replayed frame, 2026-12-02), and but [`REUSE`], which a strand-hair
+/// program cannot survive.
+///
+/// With them the strands of every head and beard are drawn as long spikes from
+/// the skull; without them the picture is right (`DARNER_SHADER_OPT=427`
+/// measured by eye, `447` against it). The merges themselves look sound: a
+/// check of them reported 1 347 reuses, every one from a dominating block, and
+/// every `legacyF16ToF32` merge key-identical at the same type, so the
+/// collapsing of two identical conversions is correct - which leaves the driver
+/// taking the optimised module (831 IR lines against 903) wrongly. Until that
+/// is understood this is a workaround, and it is the default because the
+/// picture comes first; `DARNER_SHADER_OPT=447` gets the old behaviour back.
+pub const DEFAULT: u32 = ALL & !WIDE & !REUSE;
 
 /// `DARNER_LICM_CBUF`: which loop-invariant reads leave loops from blocks that run
 /// conditionally ([`Module::can_hoist`]): 1 (the default) constant buffer rows at constant

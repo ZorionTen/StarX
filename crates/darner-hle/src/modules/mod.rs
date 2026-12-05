@@ -78,6 +78,8 @@ pub(crate) fn all() -> Vec<HleModule> {
     all.push(xcurl::module());
     #[cfg(windows)]
     all.push(dstorage::module());
+    // (ZX) The replacement table's boot log: was DARNER_REPLACE_STREAMS seen?
+    dstorage::init_replacements();
     #[cfg(windows)]
     all.push(files::module());
     #[cfg(windows)]

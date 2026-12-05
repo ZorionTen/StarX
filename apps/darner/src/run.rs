@@ -1161,9 +1161,32 @@ fn redraw_prompts(
         return;
     };
     if style == Style::KeyCaps {
+        // The launcher can serve its own icon movie in place of the title's
+        // (`DARNER_REPLACE_STREAMS`): an atlas that carries a pad badge and the
+        // bound key on one tile, both devices in one picture. Redrawing it with
+        // the stand-in pad's keys would put a second set over it (the log's
+        // "key caps drawn into the icon movie"). Any file served for that stream
+        // counts, not only the launcher's.
+        let (archive, offset) = build.prompt_icons_stream;
+        if darner_hle::modules::dstorage::replaces(archive, offset) {
+            println!("prompts        both devices: the replacement atlas carries them");
+            return;
+        }
         if !darner_hle::modules::gameinput::uses_stock_key_prompts() {
             println!("prompts        gamepad pictures: controller mode or legacy keyboard profile");
             return;
+        }
+        // A replacement for the icon movie's archive at any other offset is not the icon
+        // movie: either this build's `prompt_icons_stream` is wrong or the entry is, and
+        // the key caps are drawn over whatever the user served (or over nothing).
+        let elsewhere = darner_hle::modules::dstorage::replaced_offsets(archive);
+        if !elsewhere.is_empty() {
+            let offsets = elsewhere.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+            eprintln!(
+                "prompts        warning: DARNER_REPLACE_STREAMS replaces offset(s) {offsets} of \
+                 {archive}, not the icon movie's {offset}: the replacement atlas will not be used \
+                 for prompts; the key caps are drawn instead"
+            );
         }
         // The keys `bindings.ini` binds, where it is in use: the prompts drew the stand-in
         // pad's own keys whatever was bound (codeberg #76). Read once, here: a key bound
