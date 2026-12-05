@@ -1,22 +1,23 @@
 # The picture settings a code-A/B measurement runs under. The launcher cannot pin
-# these with --set: apps/victory/src/play.rs re-derives VICTORY_MENU_* from this
+# these with --set: apps/darner/src/play.rs re-derives DARNER_MENU_* from this
 # file after --set, so the file decides. One rule per line:
 #   NAME=VALUE   the settings file's last NAME must be VALUE
 #   !NAME        the settings file must not name it
-# Keys the launch line already pins with --set (texture cap/room, sharpen, waits,
-# give-up, streams, sweep, trace) are deliberately absent here.
-VICTORY_MENU_CONSOLE=series-s
-VICTORY_MENU_S_RES=360
-VICTORY_MENU_DLSS=ultraperformance
-VICTORY_MENU_FRAMEGEN=2
-VICTORY_MENU_FG_TYPE=fsr
-VICTORY_MENU_FPS=30
-VICTORY_FULLSCREEN=1
-VICTORY_MNK=1
-VICTORY_FPS_LINE=1
-# VICTORY_MENU_RES is also written by the F1 menu (menu.rs:94): a FAIL on it means an
+# Keys the launch line already pins with --set (texture room, sharpen, waits,
+# streams, the skip list, sweep) are deliberately absent here. The settings file
+# is %LOCALAPPDATA%\zx-darner\darner-settings.txt (the launchers set DARNER_HOME).
+DARNER_MENU_CONSOLE=series-s
+DARNER_MENU_S_RES=360
+DARNER_MENU_DLSS=ultraperformance
+DARNER_MENU_FRAMEGEN=2
+DARNER_MENU_FG_TYPE=fsr
+DARNER_MENU_FPS=30
+DARNER_FULLSCREEN=1
+DARNER_MNK=1
+DARNER_FPS_LINE=1
+# DARNER_MENU_RES is also written by the F1 menu (menu.rs): a FAIL on it means an
 # output resolution was saved in F1 - clear it there or in the file - not that the layer
 # or the gate is wrong.
-!VICTORY_MENU_RES
-!VICTORY_SHADER_OPT
-!VICTORY_SHADER_SAVE
+!DARNER_MENU_RES
+!DARNER_SHADER_OPT
+!DARNER_SHADER_SAVE

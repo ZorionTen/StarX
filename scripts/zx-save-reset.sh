@@ -2,7 +2,7 @@
 # One starting spot for every benchmark run.
 #
 # The title keeps a versioned file per save slot under
-#   <victory>/data/<profile>/saves/<slot>/<player>/{SARC0000~…,SARC0015~…}/v<N>/{0,1,manifest}
+#   <DARNER_HOME>/data/<profile>/saves/<slot>/<player>/{SARC0000~…,SARC0015~…}/v<N>/{0,1,manifest}
 # where SARC0000 is the manual save and SARC0015 the autosave. A run ends by
 # writing SARC0015's next version, so the next "continue" starts wherever the
 # last one stopped - which is why two runs could never be compared.
@@ -11,11 +11,14 @@
 # back before a launch, deleting whatever versions a run added. The launcher
 # calls `restore` itself, so nothing has to be remembered.
 #
-# Never touches anything outside <victory>/data/<profile>/saves.
+# Never touches anything outside <DARNER_HOME>/data/<profile>/saves.
 set -euo pipefail
 
+# The live data (saves, settings, logs) is the Darner build's DARNER_HOME; the golden
+# tree stays where it was captured.
 VICTORY="${VICTORY_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/victory}"
-DATA="$VICTORY/data"
+DARNER_HOME="${DARNER_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/zx-darner}"
+DATA="$DARNER_HOME/data"
 [ -d "$DATA" ] || { echo "zx-save: no data directory at $DATA" >&2; exit 1; }
 PROFILE=$(find "$DATA" -maxdepth 1 -mindepth 1 -type d -name '[0-9A-F]*' | head -1)
 [ -n "$PROFILE" ] || { echo "zx-save: no profile directory under $DATA" >&2; exit 1; }

@@ -7,7 +7,7 @@
 # launchers run this before starting.
 set -euo pipefail
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
-BUILT=${BUILT:-/mnt/d/Projects/StarX/target/release/ZX.exe}
+BUILT=${BUILT:-/mnt/d/Projects/StarX/target/release/darner.exe}
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 
 [ -f "$BUILT" ] || { echo "deploy: no build at $BUILT" >&2; exit 1; }

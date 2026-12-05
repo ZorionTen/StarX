@@ -12,7 +12,10 @@ set -uo pipefail
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
 REPO=${REPO:-/mnt/d/Projects/StarX}
 LAUNCHER=${LAUNCHER:-"$GAME/ZZZ - play.cmd"}
+# The golden save tree stays where it was captured; the Darner build keeps its live
+# data (saves, settings, logs) under DARNER_HOME, which the launchers set.
 VICTORY=${VICTORY_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/victory}
+DARNER_HOME=${DARNER_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/zx-darner}
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 fail=0
 bad() { printf '  FAIL %s\n' "$*"; fail=$((fail + 1)); }
@@ -21,10 +24,10 @@ ok() { printf '  ok   %s\n' "$*"; }
 # `zx-arm-check.sh stamp` writes the stamp the gate looks for; the hash is
 # computed in exactly one place, so a manual `sha256sum` cannot disagree with it.
 STAMP=${STAMP:-/tmp/opencode/zx/review-stamp}
-stamp_hash() { { sha256sum "$LAUNCHER"; sha256sum "$REPO/apps/victory/src/play.rs"; } | sha256sum | cut -d" " -f1; }
+stamp_hash() { { sha256sum "$LAUNCHER"; sha256sum "$REPO/apps/darner/src/play.rs"; } | sha256sum | cut -d" " -f1; }
 if [ "${1:-}" = "stamp" ]; then
     mkdir -p "$(dirname "$STAMP")"; stamp_hash >"$STAMP"; cp "$LAUNCHER" "$STAMP.plain"
-    sha256sum "$REPO/apps/victory/src/play.rs" | cut -d' ' -f1 >"$STAMP.play"
+    sha256sum "$REPO/apps/darner/src/play.rs" | cut -d' ' -f1 >"$STAMP.play"
     echo "stamped $(cat "$STAMP")"; exit 0
 fi
 
@@ -65,15 +68,15 @@ diag=no
 case "$exe" in *diag*) diag=yes;; esac
 ok "build: $([ "$diag" = yes ] && echo 'diagnostics (slower: only splits matter)' || echo 'release (numbers comparable)')"
 
-# 2. Every pinned switch appears once, and every VICTORY_ set is in KEPT.
-#    A launcher pins a switch two ways: `set VICTORY_X=v` in the environment, which
-#    the sweep keeps only for KEPT names, or `--set VICTORY_X=v` on the launch line,
-#    which is applied after the sweep and therefore beats victory-settings.txt (the
+# 2. Every pinned switch appears once, and every DARNER_ set is in KEPT.
+#    A launcher pins a switch two ways: `set DARNER_X=v` in the environment, which
+#    the sweep keeps only for KEPT names, or `--set DARNER_X=v` on the launch line,
+#    which is applied after the sweep and therefore beats darner-settings.txt (the
 #    file the F1 menu and the settings panel write). A measured value must be the
 #    --set route: a `set` line loses to the file the panel wrote.
 pinned_names() {
-    { grep -oE '^set "?(VICTORY_[A-Z0-9_]+)=' "$1" | sed -E 's/^set "?//; s/=$//'
-      grep -oE -- '--set "?(VICTORY_[A-Z0-9_]+)=' "$1" | sed -E 's/^--set "?//; s/=$//'
+    { grep -oE '^set "?(DARNER_[A-Z0-9_]+)=' "$1" | sed -E 's/^set "?//; s/=$//'
+      grep -oE -- '--set "?(DARNER_[A-Z0-9_]+)=' "$1" | sed -E 's/^--set "?//; s/=$//'
     } | sort
 }
 # NAME=VALUE for both routes, so two launchers can be compared by what they set,
@@ -81,10 +84,10 @@ pinned_names() {
 # and the launcher strips them around a --set value, so they are stripped here too;
 # a quoted value may contain spaces (a path with one), an unquoted one may not.
 pinned_values() {
-    { grep -oE '^set "VICTORY_[A-Z0-9_]+=[^"]*"' "$1" | sed -E 's/^set "//; s/"$//'
-      grep -oE '^set VICTORY_[A-Z0-9_]+=.*$' "$1" | sed -E 's/^set //'
-      grep -oE -- '--set "VICTORY_[A-Z0-9_]+=[^"]*"' "$1" | sed -E 's/^--set "//; s/"$//'
-      grep -oE -- '--set VICTORY_[A-Z0-9_]+=[^ ]*' "$1" | sed -E 's/^--set //'
+    { grep -oE '^set "DARNER_[A-Z0-9_]+=[^"]*"' "$1" | sed -E 's/^set "//; s/"$//'
+      grep -oE '^set DARNER_[A-Z0-9_]+=.*$' "$1" | sed -E 's/^set //'
+      grep -oE -- '--set "DARNER_[A-Z0-9_]+=[^"]*"' "$1" | sed -E 's/^--set "//; s/"$//'
+      grep -oE -- '--set DARNER_[A-Z0-9_]+=[^ ]*' "$1" | sed -E 's/^--set //'
     } | sort
 }
 dups=$(pinned_names "$LAUNCHER" | uniq -d)
@@ -93,14 +96,14 @@ dups=$(pinned_names "$LAUNCHER" | uniq -d)
 # in the same file), a menu label or a line of a comment is not kept, and
 # grepping the whole file once said it was: the sweep still cleared the switch
 # and the launcher's value never ran.
-kept=$(sed -n '/^const KEPT:.*= &\[/,/^\];/p' "$REPO/apps/victory/src/play.rs")
+kept=$(sed -n '/^const KEPT:.*= &\[/,/^\];/p' "$REPO/apps/darner/src/play.rs")
 if [ -z "$kept" ]; then
-    bad "KEPT not found in $REPO/apps/victory/src/play.rs (the anchor is stale: fix the script)"
+    bad "KEPT not found in $REPO/apps/darner/src/play.rs (the anchor is stale: fix the script)"
 fi
 missing=()
 while read -r name; do
     grep -qE "^[[:space:]]*\"$name\"," <<<"$kept" || missing+=("$name")
-done < <(grep -oE '^set "?(VICTORY_[A-Z0-9_]+)=' "$LAUNCHER" | sed -E 's/^set "?//; s/=$//')
+done < <(grep -oE '^set "?(DARNER_[A-Z0-9_]+)=' "$LAUNCHER" | sed -E 's/^set "?//; s/=$//')
 if [ "${#missing[@]}" -eq 0 ] && [ -n "$kept" ]; then
     ok "every switch set is in KEPT"
 else
@@ -115,7 +118,7 @@ running=$("$TASKLIST" /FO CSV 2>/dev/null | grep -icE '"(ZX|ZX-[a-z0-9-]+)\.exe"
 # 4. The saves are the frozen tree, so the run starts at the same spot.
 if [ -d "$VICTORY/save-golden" ]; then
     g=$(find "$VICTORY/save-golden" -type f | wc -l)
-    l=$(find "$VICTORY/data" -path '*saves*' -type f 2>/dev/null | wc -l)
+    l=$(find "$DARNER_HOME/data" -path '*saves*' -type f 2>/dev/null | wc -l)
     ok "golden saves: $g files (live: $l, mirrored at launch)"
     find "$VICTORY/save-golden" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' | grep -q . ||
         bad "golden has no slot directory: capture would restore a flattened tree"
@@ -133,7 +136,7 @@ if [ -f "$NORMAL" ]; then
     # An empty TEXTURE_ROOM_PERCENT and an explicit 90 are the same picture: resource.rs
     # parses an unparsable/empty value to None -> 90, so the armed launcher may pin 90
     # where the play launcher leaves the switch empty ("unset" on the environment route).
-    norm() { sed -E -e 's/VICTORY_SHADER_OPT=[0-9]+/VICTORY_SHADER_OPT=N/' -e 's/VICTORY_TEXTURE_ROOM_PERCENT=$/VICTORY_TEXTURE_ROOM_PERCENT=90/'; }
+    norm() { sed -E -e 's/DARNER_SHADER_OPT=[0-9]+/DARNER_SHADER_OPT=N/' -e 's/DARNER_TEXTURE_ROOM_PERCENT=$/DARNER_TEXTURE_ROOM_PERCENT=90/'; }
     a=$(pinned_values "$LAUNCHER" | norm)
     b=$(pinned_values "$NORMAL" | norm)
     if [ "$a" = "$b" ]; then
@@ -144,12 +147,12 @@ if [ -f "$NORMAL" ]; then
 fi
 
 # 4c. The picture a code-A/B run is measured under. It cannot be pinned with
-#     --set VICTORY_MENU_*: play.rs re-derives those from victory-settings.txt
+#     --set DARNER_MENU_*: play.rs re-derives those from darner-settings.txt
 #     after --set, so the file the F1 menu and the panel write decides. The file
 #     is checked against scripts/zx-bench-picture.txt (NAME=VALUE must equal the
 #     file's last value, !NAME must be absent), one mismatch per line.
 PICTURE="$REPO/scripts/zx-bench-picture.txt"
-SETTINGS="$VICTORY/victory-settings.txt"
+SETTINGS="$DARNER_HOME/darner-settings.txt"
 if [ ! -f "$PICTURE" ]; then
     bad "no $PICTURE: the measurement's picture settings are stated nowhere"
 elif [ ! -f "$SETTINGS" ]; then
@@ -207,16 +210,16 @@ STAMP=${STAMP:-/tmp/opencode/zx/review-stamp}
 # play.rs decide what a launcher value even reaches, so both are hashed (the
 # reviewer's note: the stamp must not survive a change to either).
 hash=$(stamp_hash)
-# A bisect step changes only the mask of VICTORY_SHADER_OPT; the review covered
+# A bisect step changes only the mask of DARNER_SHADER_OPT; the review covered
 # the procedure, so that one value is allowed to differ from the stamped text.
 mask_only() {
     [ -f "$STAMP.plain" ] && [ -f "$STAMP.play" ] || return 1
     # The mask allowance covers the launcher text only: play.rs must still be the
     # one reviewed, or the stamp would survive a change to KEPT/settings().
-    [ "$(cat "$STAMP.play")" = "$(sha256sum "$REPO/apps/victory/src/play.rs" | cut -d' ' -f1)" ] || return 1
+    [ "$(cat "$STAMP.play")" = "$(sha256sum "$REPO/apps/darner/src/play.rs" | cut -d' ' -f1)" ] || return 1
     local a b
-    a=$(sed -E 's/VICTORY_SHADER_OPT=[0-9]+/VICTORY_SHADER_OPT=N/g' "$STAMP.plain")
-    b=$(sed -E 's/VICTORY_SHADER_OPT=[0-9]+/VICTORY_SHADER_OPT=N/g' "$LAUNCHER")
+    a=$(sed -E 's/DARNER_SHADER_OPT=[0-9]+/DARNER_SHADER_OPT=N/g' "$STAMP.plain")
+    b=$(sed -E 's/DARNER_SHADER_OPT=[0-9]+/DARNER_SHADER_OPT=N/g' "$LAUNCHER")
     [ "$a" = "$b" ]
 }
 if [ -f "$STAMP" ] && [ "$(cat "$STAMP")" = "$hash" ]; then
