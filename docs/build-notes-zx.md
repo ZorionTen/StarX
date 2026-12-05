@@ -476,6 +476,17 @@ dots) is not reached. The same ladder is why the 64-unit height is not the limit
 Deployed as `%LOCALAPPDATA%\victory\input_icons_kbm.gfx` (the previous file kept as
 `input_icons_kbm.bothwide-prev.gfx`).
 
+### The tile that replaced the two-glyph prompts (2026-12-05)
+
+At prompt size a keycap plus a separate pad badge cannot both be read: the badge was
+22 units in a 64-unit slot, about 8 px on screen. The composite is now one white keycap
+tile (54x54, 10 units clear of the label at x 64) with the pad control as a short
+abbreviation in its top-left (`A B X Y LB RB LT RT LS RS DP MENU VIEW`) and the keyboard
+key, mouse icon or arrow in its bottom-right. Measured honestly at true prompt height:
+clear at 30 px, readable only as shapes at 22 px, and no text at all at 18 px - the list
+prompts are that small, so the pad hint there is decorative. `--both-tile` in
+`tools/gfx_input_icons.py`; 20 707 unpadded of the 28 148-byte stream.
+
 ## 2026-12-02: the merge, and the hair
 
 Merged `upstream/main` (550 commits, 16 files of conflicts) into the ZX fork. It is

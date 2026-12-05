@@ -61,6 +61,21 @@ rightmost ink below y 21 is checked against the key's leftmost ink at that heigh
 composed movie passes `--size`, the key box ladders 42 -> 40 -> 38 and then the badge
 22 -> 20, then the shoulder letters and centre dots drop, printing each attempt's size.
 
+`--both-tile` is one tile per prompt instead of a badge beside a keycap: a single white
+54x54 rounded square (radius 10, 2.5 px black outline) at x 0..54, y 5..59, wholly inside
+the slot and 10 units clear of the x 64 label edge. The pad control is a short
+abbreviation in the tile's top-left (`A B X Y`, `LB RB LT RT`, `LS RS`, `DP`, `MENU`,
+`VIEW`; from `TILE_LABEL`, a table over the glyph number, not the artwork), 13 px Barlow
+at baseline (5.5, 19.7); `MENU` and `VIEW` use 11 px so the four letters still fit. The
+bound key's art is fitted without its own keycap into a 28x28 box in the tile's
+bottom-right (right edge 48.5, bottom 53.5, both 3 units inside the outline's ink),
+centred in that box: letters, words fitted to the width, the mouse and arrow strokes, and
+stroke marks for Shift, Ctrl, Alt, Enter, Backspace and Space (the font has none of those
+symbols; `symbol_art` uses a glyph when the font has it). Like the other composed modes
+the shapes are shared, and if the movie passes `--size` the key box ladders 28 -> 26 -> 24
+with the abbreviation 13 -> 12 -> 11. It draws no badge, so the shoulder-letter and
+centre-dot steps of `--both` have nothing to drop.
+
 The result is written next to its input and is the user's own derived file; it never
 belongs in the repository (it carries the retail movie's AS3 bytecode).
 
@@ -68,7 +83,7 @@ Usage:
     python -I tools/gfx_input_icons.py <data.rpf> <out.gfx> --font <BarlowCondensed-SemiBold.ttf>
                                        [--offset 293433344] [--size 28148]
                                        [--bindings <bindings.ini>]
-                                       [--both | --both-wide | --both-diagonal]
+                                       [--both | --both-wide | --both-diagonal | --both-tile]
 
 `--font` is a copy of your own: Barlow Condensed SemiBold (SIL Open Font License), not in
 this repository. Any font that has the letters, digits and words used below works; the
@@ -123,6 +138,21 @@ PAD_NAME = {
     30: "A", 31: "B", 32: "X", 33: "Y", 34: "LB", 35: "LT", 36: "RB", 37: "RT",
     38: "Menu", 39: "View", 58: "left stick rotate", 59: "right stick",
 }
+
+# --both-tile: the pad control's abbreviation for the tile's top-left. It follows the
+# glyph number, not the art, so every prompt gets one: the D-pad cross and its halves
+# are all "DP" as the player asked, the sticks and their clicks "LS"/"RS", the composites
+# included (they are pad gestures, not keys).
+TILE_LABEL = {}
+for _n in range(4, 12):
+    TILE_LABEL[_n] = "DP"                  # D-pad: directions, cross, up/down, left/right
+for _n in list(range(12, 21)) + [58]:
+    TILE_LABEL[_n] = "LS"                  # left stick: directions, click, all, pairs
+for _n in list(range(21, 30)) + [59]:
+    TILE_LABEL[_n] = "RS"                  # right stick, same
+TILE_LABEL.update({30: "A", 31: "B", 32: "X", 33: "Y",
+                   34: "LB", 35: "LT", 36: "RB", 37: "RT", 38: "MENU", 39: "VIEW"})
+del _n
 
 # glyph -> ini name of the one control it shows
 GLYPH_BIND = {
@@ -325,6 +355,19 @@ def fit_layers(layers, width, height):
     return out, (x0, y0 + dy, x1, y1 + dy)
 
 
+def fit_art(layers, width, height, cx, cy):
+    """Shrink a layer set into a `width` x `height` canvas-px box centred on canvas
+    (cx, cy). Returns (layers, bounds), both in source units like `fit_layers`."""
+    x0, y0, x1, y1 = layer_bounds(layers)
+    f = min(width / K / max(x1 - x0, 1e-6), height / K / max(y1 - y0, 1e-6))
+    out = [scaled(layer, f) for layer in layers]
+    x0, y0, x1, y1 = layer_bounds(out)
+    dx = cx / K - (x0 + x1) / 2
+    dy = cy / K - (y0 + y1) / 2
+    out = [(fill, line, transform(c, 1, 1, dx, dy)) for fill, line, c in out]
+    return out, (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+
+
 def svg_path(d):
     """The subset gen_keys.mjs uses: M, L, H, V (absolute)."""
     toks = re.findall(r"[MLHV]|-?\d+(?:\.\d+)?", d)
@@ -424,6 +467,16 @@ ICON = {  # gen_keys.mjs I{} paths, 40x40 boxes
     "del": ["M4 20 H26", "M26 20 L16 10", "M26 20 L16 30", "M32 6 V34"],
     "space": ["M0 6 V34 H40 V6"],
     "enter": ["M4 4 H34 V28 H2", "M2 28 L14 18", "M2 28 L14 38"],
+    # --both-tile: symbols the font has no glyph for. "caps", "space", "enter" and
+    # "backspace" above stand in for Shift, Space, Enter and Backspace already; these
+    # are the caret and option marks plus a low wide bar for Space (a spacebar read at
+    # prompt size), which the tile uses instead of the taller U bracket.
+    "ctrl": ["M5 27 L20 11 L35 27"],
+    "alt": ["M5 11 H13", "M13 11 L27 29", "M27 29 H35"],
+    "spacebar": ["M5 27 H35", "M5 27 V21", "M35 27 V21"],
+    # A shift mark whose stem reaches its bar, so it reads as ⇧ and not as eject; the
+    # "caps" above keeps the approved set's proportions for the other modes.
+    "shift": ["M20 2 V33", "M20 2 L9 13", "M20 2 L31 13", "M6 36 H34"],
 }
 
 
@@ -470,6 +523,28 @@ def word_key(font, text, icon=None, square=False):
 def symbol_key(icon, w=192.0, scale=1.35):
     box = 40 * scale
     return w, [keycap(w), strokes(ICON[icon], tx=(w - box) / 2, ty=(SOURCE_H - box) / 2, scale=scale)]
+
+
+# Named keys whose symbol is far more recognisable than the word. The font has none of
+# these Unicode marks, so `symbol_art` draws the stroke path unless the font has the
+# character (the player's own font may).
+TILE_SYMBOLS = {
+    "shift": ("\u21e7", "shift"),       # ⇧
+    "ctrl": ("\u2303", "ctrl"),         # ⌃
+    "alt": ("\u2325", "alt"),           # ⌥
+    "enter": ("\u21b5", "enter"),       # ↵
+    "backspace": ("\u232b", "backspace"),  # ⌫
+    "space": ("\u2423", "spacebar"),    # ␣
+}
+
+
+def symbol_art(font, name):
+    """(w, layers) for one named key symbol, in the keycap 192x192 space. Uses the
+    font's own mark when it has one, otherwise the stroke path."""
+    ch, icon = TILE_SYMBOLS[name]
+    if _font_has(font, ch):
+        return 192.0, [keycap(192.0), text_layer(font, ch, 96, 96, 120, 0.0)]
+    return symbol_key(icon)
 
 
 def pair_key(a, b, w=192.0, scale=1.0):
@@ -611,26 +686,31 @@ def _font_has(font, ch):
         return False
 
 
-def token_art(font, token):
-    """(w, layers) for one binding key token, or None when this tool has no art."""
+def token_art(font, token, symbols=False):
+    """(w, layers) for one binding key token, or None when this tool has no art.
+    `symbols` draws the stroke (or font) symbol for Shift, Ctrl, Alt, Enter, Space and
+    Backspace instead of the word; only --both-tile asks for it."""
     t = token.strip()
     low = t.lower()
     if len(t) == 1 and t.isascii() and t.isalnum():
         return glyph_key(font, t.upper())
     if low == "shift":
-        return symbol_key("caps")          # ICON["caps"] is the shift symbol
+        return symbol_art(font, "shift") if symbols else symbol_key("caps")
     if low == "space":
-        return symbol_key("space")
+        return symbol_art(font, "space") if symbols else symbol_key("space")
     if low == "enter":
-        return symbol_key("enter")
+        return symbol_art(font, "enter") if symbols else symbol_key("enter")
     if low == "backspace":
-        return symbol_key("backspace")
+        return symbol_art(font, "backspace") if symbols else symbol_key("backspace")
     if low == "tab":
-        return symbol_key("tab")
+        # the player asked for the word here: the tab arrow is not as plain as "TAB"
+        return word_key(font, "TAB", square=True) if symbols else symbol_key("tab")
     if low == "esc":
         return word_key(font, "ESC", square=True)
     if low == "ctrl":
-        return word_key(font, "CTRL", square=True)
+        return symbol_art(font, "ctrl") if symbols else word_key(font, "CTRL", square=True)
+    if low == "alt" and symbols:
+        return symbol_art(font, "alt")
     if low in ("mouse1", "mouse2", "mouse3"):
         return mouse_key({"mouse1": "lclick", "mouse2": "rclick", "mouse3": "middle"}[low])
     if low in ("up", "down", "left", "right"):
@@ -665,8 +745,9 @@ def combo_art(font, n, bindings):
     return None, label, "%s has no single-key art" % label
 
 
-def keyboard_art(font, n, bindings, notes):
-    """(w, layers, label) for prompt glyph n; `bindings` None keeps the stand-in pad."""
+def keyboard_art(font, n, bindings, notes, symbols=False):
+    """(w, layers, label) for prompt glyph n; `bindings` None keeps the stand-in pad.
+    `symbols` is passed to `token_art` (only --both-tile sets it)."""
     if bindings is None:
         w, layers = icon_layers(font, BUTTONS[n])
         return w, layers, BUTTONS[n]
@@ -677,7 +758,7 @@ def keyboard_art(font, n, bindings, notes):
             notes.append("note: n=%d (%s): %s is not in the bindings file; keeping the "
                          "stand-in art" % (n, PAD_NAME.get(n, "-"), name))
         else:
-            art = token_art(font, token)
+            art = token_art(font, token, symbols)
             if art is None:
                 notes.append("note: n=%d (%s): no art for key %r; keeping the stand-in art"
                              % (n, name, token))
@@ -994,6 +1075,26 @@ DIAG_KEY_B = CANVAS - 1.0   # 63: key box bottom edge
 DIAG_TARGET = RETAIL_SIZE - 256   # 27892, the same reserve as --both-wide
 KEY_CY = SOURCE_H / 2 * K         # 32: the canvas y fit_layers centres art on
 
+# --both-tile: one white keycap tile per prompt, wholly inside the 64-unit slot. The
+# abbreviation sits in its top-left, the bound key's art in its bottom-right. The tile's
+# outline ink spans the first 2.5 units of each edge, so a 3-unit inset from the ink is
+# x 5.5..48.5 and y 10.5..53.5 in canvas px.
+TILE_X = 0.0           # tile box, canvas px: x 0..54
+TILE_Y = 5.0           # y 5..59
+TILE_W = 54.0
+TILE_H = 54.0
+TILE_R = 10.0          # corner radius
+TILE_STROKE = 2.5      # the keycap's own outline
+TILE_ART_R = 48.5      # art box right edge: 3 units clear of the outline's ink
+TILE_ART_B = 53.5      # art box bottom edge
+TILE_LABEL_X = 5.5     # abbreviation pen: 3 units clear of the outline's ink
+TILE_LABEL_BASE = 19.7 # 13 px abbreviation leaves 3 units over the outline's ink
+TILE_LABEL_SIZE = 13.0 # ladder step 1; 12 then 11 if the movie passes --size
+TILE_LABEL_SMALL = 11.0  # MENU and VIEW (4+ characters), which would not fit at 13
+TILE_LABEL_TRACK = 0.35
+TILE_ART_BOX = 28.0    # ladder step 1; 26 then 24 if the movie passes --size
+TILE_TARGET = RETAIL_SIZE - 256   # 27892, the same reserve as the other slot-safe mode
+
 
 def badge_wide(layers, width=WIDE_BADGE_W, dx=WIDE_BADGE_DX, cy=BADGE_CY):
     """Re-author a --both badge `width` wide: letters, stroke widths, ring radii and
@@ -1120,6 +1221,33 @@ def badge_layers(font, n, letters=True, dots=True):
     raise SystemExit("no pad badge for glyph %d" % n)
 
 
+def art_body(layers):
+    """A key art layer set without its own keycap: in --both-tile the tile is the keycap."""
+    if layers and layers[0][0] == WHITE and layers[0][1] and \
+            abs(layers[0][1][0] - 10.0) < 1e-9:
+        return list(layers[1:])
+    return list(layers)
+
+
+def tile_box():
+    """The --both-tile keycap: one white rounded square with the retail outline."""
+    return badge_box(TILE_X, TILE_Y, TILE_W, TILE_H, TILE_R, TILE_STROKE)
+
+
+def tile_label(font, text, size):
+    """The pad abbreviation, upper-left of the tile: baseline left at
+    (TILE_LABEL_X, TILE_LABEL_BASE). 4+ characters use TILE_LABEL_SMALL in every ladder
+    step (as the player asked: MENU and VIEW in a smaller size than the 3-character
+    labels), and any text that would pass the inset shrinks further."""
+    if len(text) >= 4:
+        size = min(size, TILE_LABEL_SMALL)
+    while size > 7.0 and text_width(font, text, size, TILE_LABEL_TRACK) > \
+            TILE_W - 2 * TILE_LABEL_X - 2 * TILE_STROKE:
+        size -= 0.5
+    return text_layer(font, text, TILE_LABEL_X, TILE_LABEL_BASE, size,
+                      TILE_LABEL_TRACK, anchor="start", baseline="alphabetic")
+
+
 def art_key(layers):
     """A structural key for a layer set, so identical art shares one DefineShape3."""
     return tuple((fill, line, tuple((start, tuple(edges)) for start, edges in contours))
@@ -1127,7 +1255,8 @@ def art_key(layers):
 
 
 def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots=True,
-          wide=False, badge_w=WIDE_BADGE_W, badge_dx=WIDE_BADGE_DX, diag=False):
+          wide=False, badge_w=WIDE_BADGE_W, badge_dx=WIDE_BADGE_DX, diag=False,
+          tile=False, label_size=TILE_LABEL_SIZE):
     """Compose the movie; returns (unpadded movie, rows, notes, shared shape count,
     spans, bounds).
 
@@ -1137,6 +1266,9 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
     --both-wide layout: badge x 0..`badge_w`, key art x WIDE_KEY_X.. at `box` wide.
     `diag` is the --both-diagonal layout: badge x 0..`badge_w` at the slot's top edge,
     key art `box` x DIAG_KEY_H in the slot's lower-right, right edge at DIAG_KEY_R.
+    `tile` is the --both-tile layout: one TILE_W x TILE_H keycap with the pad
+    abbreviation (`label_size`) upper-left and the key art in a `box` x `box` square in
+    its bottom-right corner.
     `spans` maps glyph -> (badge x0, badge x1, key x0, key x1) in canvas px, and `bounds`
     is (min x, max x, shapes) over every emitted shape.
     """
@@ -1177,8 +1309,25 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
         n = int(name.rsplit("_", 1)[1])
         if n not in BUTTONS:
             raise SystemExit("no keyboard icon for %s" % name)
-        w, layers, label = keyboard_art(font, n, bindings, notes)
+        w, layers, label = keyboard_art(font, n, bindings, notes, symbols=tile)
         pad = PAD_NAME.get(n, "-")
+        if tile:
+            abbr = TILE_LABEL.get(n)
+            if abbr is None:
+                raise SystemExit("no tile abbreviation for glyph %d" % n)
+            art_l, (kx0, ky0, kx1, ky1) = fit_art(
+                art_body(layers), box, box,
+                TILE_ART_R - box / 2, TILE_ART_B - box / 2)
+            bid = shape_id(canvas_layers([tile_box()]), K, 0.0)
+            aid = shape_id(canvas_layers([tile_label(font, abbr, label_size)]), K, 0.0)
+            kid = shape_id(art_l, K, 0.0)
+            art[cid] = tag(39, struct.pack("<HH", cid, sprite_header[cid])
+                           + place(1, bid) + place(2, aid) + place(3, kid)
+                           + tag(0, b""))
+            spans[n] = (TILE_X, TILE_X + TILE_W, kx0 * K, kx1 * K)
+            rows.append((n, pad, label, int(round((kx1 - kx0) * K)),
+                         int(round((ky1 - ky0) * K)), "tile:%s" % abbr))
+            continue
         if both:
             badge, kind = badge_layers(font, n, letters, dots)
             if wide:
@@ -1249,6 +1398,9 @@ def main(argv):
     ap.add_argument("--both-diagonal", action="store_true",
                     help="slot-safe diagonal: pad badge in the slot's upper-left "
                          "(x 0..22), key art in the lower-right (42x42, right edge x 62)")
+    ap.add_argument("--both-tile", action="store_true",
+                    help="one white 54x54 tile per prompt: pad abbreviation upper-left, "
+                         "key art bottom-right, all inside x 0..54, y 5..59")
     a = ap.parse_args(argv)
     if a.carved:
         retail = open(a.rpf, "rb").read()
@@ -1262,7 +1414,18 @@ def main(argv):
     bindings = parse_bindings(a.bindings) if a.bindings else None
     wide = a.both_wide
     diag = a.both_diagonal
-    if a.both:
+    tile = a.both_tile
+    if tile:
+        steps = [(TILE_ART_BOX, TILE_LABEL_SIZE), (TILE_ART_BOX - 2, TILE_LABEL_SIZE - 1),
+                 (TILE_ART_BOX - 4, TILE_LABEL_SIZE - 2)]
+        for kw, ls in steps:
+            movie, rows, notes, nshapes, spans, bounds = build(
+                retail, font, bindings, True, tile=True, box=kw, label_size=ls)
+            print("mode=both-tile key art box %gx%g abbreviation %g: %d bytes"
+                  % (kw, kw, ls, len(movie)))
+            if len(movie) <= min(TILE_TARGET, a.size):
+                break
+    elif a.both:
         steps = [("key art box %gx%g" % (w, KEY_H), dict(box=w)) for w in
                  (KEY_W, KEY_W - 2, KEY_W - 4)]
         steps.append(("shoulder letters dropped", dict(box=KEY_W - 4, letters=False)))
@@ -1308,12 +1471,12 @@ def main(argv):
         movie, rows, notes, nshapes, spans, bounds = build(retail, font, bindings, False)
     for note in notes:
         print(note)
-    if bindings is not None or a.both or wide or diag:
+    if bindings is not None or a.both or wide or diag or tile:
         for n, pad, key, w, h, badge in sorted(rows):
             print("n=%d pad=%s key=%s key_art=%dx%d badge=%s" % (n, pad, key, w, h, badge))
-    if a.both or wide or diag:
+    if a.both or wide or diag or tile:
         print("shared shapes: %d" % nshapes)
-    if wide or diag:
+    if wide or diag or tile:
         rep = min(sorted(spans), key=lambda k: (round(spans[k][0], 2), -(spans[k][3] - spans[k][2])))
         bx0, bx1, kx0, kx1 = spans[rep]
         print("span (n=%d): badge %.2f..%.2f key art %.2f..%.2f union %.2f..%.2f"
@@ -1324,6 +1487,7 @@ def main(argv):
     total = unpadded
     print("unpadded content: %d of %d%s"
           % (unpadded, a.size,
+             " (mode=both-tile)" if tile else
              " (mode=both-diagonal)" if diag else " (mode=both-wide)" if wide else ""))
     if a.size is not None:
         if total > a.size:
