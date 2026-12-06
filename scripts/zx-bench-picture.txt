@@ -7,8 +7,8 @@
 # streams, the skip list, sweep) are deliberately absent here. The settings file
 # is %LOCALAPPDATA%\zx-darner\darner-settings.txt (the launchers set DARNER_HOME).
 DARNER_MENU_CONSOLE=series-s
-DARNER_MENU_S_RES=360
-DARNER_MENU_DLSS=ultraperformance
+DARNER_MENU_S_RES=720
+DARNER_MENU_DLSS=quality
 DARNER_MENU_FRAMEGEN=0
 DARNER_MENU_FG_TYPE=fsr
 DARNER_MENU_FPS=30
