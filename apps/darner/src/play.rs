@@ -374,6 +374,8 @@ const KEPT: &[&str] = &[
     "DARNER_VEHICLE_AUTO_CENTER",
     "DARNER_PROMPTS",
     "DARNER_VIEW_START_REMAINDER",
+    // (Said by the launcher: the console window its detached start made is freed in main.rs.)
+    "DARNER_NO_CONSOLE",
 ];
 
 /// The switch that turns [`auto_switches`] on (`DARNER_AUTO_SWITCHES=1`, in the settings file or
@@ -2977,6 +2979,19 @@ fn restart_args(o: &Play) -> String {
 /// lookups.
 fn leftovers(names: impl Iterator<Item = String>) -> Vec<String> {
     names.filter(|k| stale_switch(k)).collect()
+}
+
+/// `DARNER_NO_CONSOLE=1` (a launcher's start): the console window the detached start created is
+/// closed here, before any window of ours exists, so the player sees the game and not an empty
+/// black box for the whole load. A start from someone's cmd is left alone (the variable is not
+/// set there). Best effort: a process that has no console has nothing to free.
+pub(crate) fn free_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::FreeConsole;
+        // SAFETY: affects only this process's attachment to its console.
+        unsafe { FreeConsole() };
+    }
 }
 
 /// Whether the console window is this start's own: no other process is in it (a double

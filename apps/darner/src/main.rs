@@ -700,6 +700,13 @@ fn main() -> Result<()> {
     // before anything else is set up.
     #[cfg(windows)]
     if let Command::Play(options) = &cli.command {
+        // A launcher's start (`DARNER_NO_CONSOLE=1`) has a console window of its own from the
+        // detached spawn: it goes now, before the preload or the title's window can be created.
+        // Closing the console does not touch the game's windows, and a start from a cmd keeps its
+        // console (the variable is not set there).
+        if std::env::var_os("DARNER_NO_CONSOLE").is_some_and(|v| v == "1") {
+            play::free_console();
+        }
         // (Read before `prepare` clears the `DARNER_...` variables: the menu's restart sets it.)
         let preload = options.preload || std::env::var_os("DARNER_PRELOAD").is_some_and(|v| v == "1");
         let clear = std::env::var_os("DARNER_CLEAR_SHADERS").is_some_and(|v| v == "1");

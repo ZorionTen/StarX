@@ -13,7 +13,7 @@
 
 use std::cell::RefCell;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use darner_loader::callhook::{self, Regs};
 
@@ -150,9 +150,16 @@ static LOGGED_MAP_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOGGED_MAP_DRAG: AtomicBool = AtomicBool::new(false);
 static LOGGED_MAP_ZOOM: AtomicBool = AtomicBool::new(false);
 static LAST_LOGGED_SEAT: AtomicU8 = AtomicU8::new(0);
+/// Engine time of the last mouse look (`0`: none seen yet). Only the mouse (and the
+/// keyboard binds that feed the mouse path) is seen here: a pad's look input does not
+/// pass through `look_returned`, so `DARNER_AUTO_CENTER_DELAY_MS` never delays a stick.
+static LAST_LOOK_MS: AtomicU32 = AtomicU32::new(0);
 
 static AUTO_CENTER_DISABLED: LazyLock<AtomicBool> =
     LazyLock::new(|| AtomicBool::new(env_auto_center_disabled()));
+/// `DARNER_AUTO_CENTER_DELAY_MS`, read once: how long the player's heading is kept
+/// after the last look before the title's own centring resumes.
+static AUTO_CENTER_DELAY_MS: LazyLock<u32> = LazyLock::new(env_auto_center_delay_ms);
 
 thread_local! {
     /// Active `look_pull` calls on this thread: `(real_ret, look_block_ptr)`.
@@ -176,6 +183,36 @@ pub enum VehicleSeat {
 
 fn env_auto_center_disabled() -> bool {
     std::env::var_os("DARNER_VEHICLE_AUTO_CENTER").is_none_or(|v| v != "1")
+}
+
+/// The delay a `DARNER_AUTO_CENTER_DELAY_MS` value names: 2 s when the value is
+/// missing or not a number, `0` (no delay: the title centres at once) kept, and
+/// anything past 10 s clamped to it.
+fn parse_delay(value: Option<&str>) -> u32 {
+    value
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .unwrap_or(2_000)
+        .min(10_000)
+}
+
+fn env_auto_center_delay_ms() -> u32 {
+    parse_delay(std::env::var("DARNER_AUTO_CENTER_DELAY_MS").ok().as_deref())
+}
+
+/// Read once at init; `menu.rs` does not touch it (the switch is not an F1 row).
+fn auto_center_delay_ms() -> u32 {
+    *AUTO_CENTER_DELAY_MS
+}
+
+/// Whether `auto_center_before` should hold the camera instead of letting
+/// `camFollowAutoCenter::Update` centre it. A bypassed auto-center always holds;
+/// with it on, the hold lasts `delay_ms` after the last look and not a frame
+/// longer. A clock reading 0 means no look has been seen, so the title centres.
+fn hold_for(auto_center_disabled: bool, delay_ms: u32, now_ms: u32, last_look_ms: u32) -> bool {
+    if auto_center_disabled {
+        return true;
+    }
+    delay_ms > 0 && last_look_ms != 0 && now_ms.wrapping_sub(last_look_ms) < delay_ms
 }
 
 /// Returns `true` when vehicle camera auto-centering is bypassed (the default).
@@ -258,6 +295,9 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     let (dx, dy) = gameinput::take_mouse_delta_for_block(block as usize);
     if dx == 0 && dy == 0 {
         return;
+    }
+    if let Some(now_ms) = engine_time_ms() {
+        LAST_LOOK_MS.store(now_ms, Ordering::Relaxed);
     }
 
     let _ = std::panic::catch_unwind(|| {
@@ -342,8 +382,13 @@ unsafe fn apply_auto_center_hold(ac: u64, cur_h: f32, cur_p: f32) {
 unsafe extern "C" fn auto_center_before(regs: *mut Regs) {
     // SAFETY: `callhook`'s saved volatile registers and stack return slot.
     let regs = unsafe { &mut *regs };
-    if !vehicle_auto_center_disabled()
-        || (regs.rdx & 0xff) != 0
+    let now = engine_time_ms().unwrap_or(0);
+    if !hold_for(
+        vehicle_auto_center_disabled(),
+        auto_center_delay_ms(),
+        now,
+        LAST_LOOK_MS.load(Ordering::Relaxed),
+    ) || (regs.rdx & 0xff) != 0
         || vehicle_seat() == VehicleSeat::None
     {
         return;
@@ -1882,6 +1927,11 @@ pub unsafe fn install(base: usize) {
         }
     }
 
+    tracing::info!(
+        delay_ms = auto_center_delay_ms(),
+        "vehicle camera auto-center delay: hold after the last mouse look (DARNER_AUTO_CENTER_DELAY_MS; 0 = the title's own centring)"
+    );
+
     match callhook::after_stub(auto_center_after) {
         Ok(ac_stub) => {
             AUTO_CENTER_AFTER.store(ac_stub, Ordering::Relaxed);
@@ -2387,6 +2437,40 @@ mod tests {
         let restored = toggle_vehicle_auto_center();
         assert_eq!(restored, initial);
         assert_eq!(vehicle_auto_center_disabled(), initial);
+    }
+
+    #[test]
+    fn auto_center_delay_predicate_holds_only_after_a_look() {
+        // Bypassed: hold at once, whatever the clock says.
+        assert!(hold_for(true, 0, 1_000, 0));
+        assert!(hold_for(true, 2_000, 1_000, 1_000));
+        // Auto-center on, no delay: the title centres, as it did before the switch.
+        assert!(!hold_for(false, 0, 1_000, 1_000));
+        assert!(!hold_for(false, 0, 1_000, 0));
+        // Auto-center on: hold inside the delay, release at and past it.
+        assert!(hold_for(false, 2_000, 1_001, 1_000));
+        assert!(hold_for(false, 2_000, 2_999, 1_000));
+        assert!(!hold_for(false, 2_000, 3_000, 1_000));
+        assert!(!hold_for(false, 2_000, 9_000, 1_000));
+        // No look yet: the title centres normally.
+        assert!(!hold_for(false, 2_000, 5_000, 0));
+        // The title's clock wraps: a look just before it still holds after it.
+        assert!(hold_for(false, 2_000, 10, u32::MAX - 990));
+        assert!(!hold_for(false, 2_000, 2_000, u32::MAX - 990));
+    }
+
+    #[test]
+    fn auto_center_delay_parses_default_range_and_clamp() {
+        assert_eq!(parse_delay(None), 2_000);
+        assert_eq!(parse_delay(Some("")), 2_000);
+        assert_eq!(parse_delay(Some("0")), 0);
+        assert_eq!(parse_delay(Some(" 1500 ")), 1_500);
+        assert_eq!(parse_delay(Some("2000")), 2_000);
+        assert_eq!(parse_delay(Some("10000")), 10_000);
+        assert_eq!(parse_delay(Some("10001")), 10_000);
+        assert_eq!(parse_delay(Some("4294967295")), 10_000);
+        assert_eq!(parse_delay(Some("-1")), 2_000);
+        assert_eq!(parse_delay(Some("soon")), 2_000);
     }
 
     #[test]
