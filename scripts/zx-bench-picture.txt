@@ -5,7 +5,7 @@
 #   !NAME        the settings file must not name it
 # Keys the launch line already pins with --set (texture room, sharpen, waits,
 # streams, the skip list, sweep) are deliberately absent here. The settings file
-# is %LOCALAPPDATA%\zx-darner\darner-settings.txt (the launchers set DARNER_HOME).
+# is %LOCALAPPDATA%\darner\darner-settings.txt (the launchers set DARNER_HOME).
 DARNER_MENU_CONSOLE=series-s
 DARNER_MENU_S_RES=720
 DARNER_MENU_DLSS=quality
