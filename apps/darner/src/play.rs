@@ -1717,9 +1717,9 @@ fn fetch(to: &Path) -> Result<()> {
 
 /// Where new builds are posted: the exe is not attached to releases (the
 /// repository host's download quota), only announced there.
-const DOWNLOAD_AT: &str = "https://fluxer.gg/tvbi7U5D";
+const DOWNLOAD_AT: &str = "https://github.com/ZorionTen/StarX/releases/latest";
 /// The newest release's tag, from the repository host's public API (no file is downloaded).
-const LATEST_RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/TrustNo1/Darner/releases/latest";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/ZorionTen/StarX/releases/latest";
 
 /// The release tag a build name stands on: `v2026.12.02.01-3` (three commits
 /// after the tag) is `v2026.12.02.01`; a name that is no release tag (a
@@ -1763,7 +1763,7 @@ fn update_check_off(menu: &[(String, String)], more: &[String], environment: Opt
         })
         .next_back();
     let saved = menu.iter().rev().find(|(k, _)| k == UPDATE_CHECK).map(|(_, v)| v.trim()).filter(|v| !v.is_empty());
-    set.as_deref().or(saved).or(environment).is_some_and(|v| v.trim() == "0")
+    set.as_deref().or(saved).or(environment).is_none_or(|v| v.trim() != "1")  // opt-in: only an explicit 1 turns it on
 }
 
 /// Looks up the newest release in the background while the game starts, and when it is
@@ -1786,7 +1786,7 @@ fn check_for_update(off: bool) {
         let Ok(out) = curl.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output() else { return };
         let json = String::from_utf8_lossy(&out.stdout);
         let Some(newer) = tag_name(&json).and_then(|latest| newer_release(darner_hle::start_notice::BUILD, latest)) else { return };
-        println!("A newer Darner is out: {newer} (this is {}). Get it from {DOWNLOAD_AT}", darner_hle::start_notice::BUILD);
+        println!("A newer ZX is out: {newer} (this is {}). Get it from {DOWNLOAD_AT}", darner_hle::start_notice::BUILD);
         let line = format!("NEW VERSION {newer} IS OUT: {}", DOWNLOAD_AT.trim_start_matches("https://").to_ascii_uppercase());
         darner_hle::start_notice::add(&[&line]);
     });
