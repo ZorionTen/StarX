@@ -4,10 +4,11 @@
 //! goes on from there) or quit.
 //!
 //! The work is `darner preload <folder> --all` in a process of its own, as before; this
-//! reads the lines it prints (they still go to the console window too) and shows them as
-//! a bar. `--all`: every pipeline the title created in earlier runs is made (some 84,000,
-//! of which a run draws with about 2,000), not only the ones those runs drew with, so a
-//! place seen for the first time has its pipelines made already.
+//! reads the lines it prints (they still go to the console window too) and shows them as a
+//! ring of the three steps on the left and a bar under the text. `--all`: every pipeline
+//! the title created in earlier runs is made (some 84,000, of which a run draws with about
+//! 2,000), not only the ones those runs drew with, so a place seen for the first time has
+//! its pipelines made already.
 //!
 //! The window says what the preload is doing as well as how far: the time in the step, a
 //! line naming the activity from the last line read (opening the saved library, making
@@ -15,8 +16,8 @@
 //! compiles go on. The preload's lines, and what it logs, are also written to
 //! `<home>\logs\darner-preload-<time>.log`, which a player can attach to a report.
 //!
-//! Drawn by hand with GDI in the project's colours, so it needs no manifest and no common
-//! controls.
+//! Drawn by hand with GDI in the launcher's ZeeX palette (blue, violet and magenta, no
+//! green), so it needs no manifest and no common controls.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -463,11 +464,12 @@ mod window {
     use std::time::Instant;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject,
-        DrawTextW, EndPaint, FillRect, FrameRect, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode,
-        SetTextColor,
+        BS_SOLID, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateRoundRectRgn,
+        CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, ExtCreatePen, FillRect, GetStockObject, HDC, HPEN,
+        InvalidateRect, LOGBRUSH, LineTo, MoveToEx, NULL_PEN, PAINTSTRUCT, PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_SOLID, RestoreDC,
+        RoundRect, SRCCOPY, SaveDC, SelectClipRgn, SelectObject, SetBkMode, SetTextColor,
     };
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -478,50 +480,84 @@ mod window {
     };
 
     /// The client area at 96 dots an inch.
-    const SIZE: (i32, i32) = (600, 306);
-    const MARGIN: i32 = 26;
-    /// Play now and Quit, at 96 dots an inch: left, top, right, bottom.
-    const PLAY: [i32; 4] = [SIZE.0 - MARGIN - 160, 226, SIZE.0 - MARGIN, 262];
-    const QUIT: [i32; 4] = [SIZE.0 - MARGIN - 160 - 12 - 96, 226, SIZE.0 - MARGIN - 160 - 12, 262];
+    const SIZE: (i32, i32) = (720, 340);
+    /// The panel the content sits on, inset from the window's edge.
+    const INSET: i32 = 14;
+    /// The ring: its centre, and the radius of the stroke's middle. The three steps' arcs
+    /// run round it, starting at 12 o'clock and going clockwise.
+    const RING: (i32, i32, i32) = (110, 170, 65);
+    const RING_WIDTH: i32 = 10;
+    /// The three steps' arcs, in order: a quarter, a quarter, a half (step 3 is the long one).
+    const ARCS: [f64; 3] = [90.0, 90.0, 180.0];
+    /// The text column, to the right of the ring.
+    const COLUMN: (i32, i32) = (204, 688);
+    /// Play now (the gradient one) and Quit (outlined), and how far the row's bottom is above
+    /// the window's.
+    const PLAY_BUTTON: (i32, i32) = (150, 36);
+    const QUIT_WIDTH: i32 = 104;
+    const BUTTON_GAP: i32 = 12;
+    const ROW_BOTTOM: i32 = 52;
     /// With the controls (`DARNER_PRELOAD_CONTROLS=1`) the window is this much taller: a line
     /// with the load and a row of buttons above Play now and Quit.
     const CONTROLS_HEIGHT: i32 = 52;
     /// The load presets in percent, left to right (the last is "no limit").
     const PRESETS: [usize; 4] = [10, 50, 80, 100];
-    /// The pause button, at the right of the preset row.
-    const PAUSE: [i32; 4] = [SIZE.0 - MARGIN - 120, 246, SIZE.0 - MARGIN, 270];
-    /// Preset `i`'s button.
-    fn preset(i: usize) -> [i32; 4] {
-        let left = MARGIN + 64 * i as i32;
-        [left, 246, left + 56, 270]
-    }
-    /// What is added to the window's height and to the two buttons' place.
+    /// What is added to the window's height below the buttons.
     fn extra() -> i32 {
         if preload_gate::enabled() { CONTROLS_HEIGHT } else { 0 }
     }
-    fn lowered(at: [i32; 4]) -> [i32; 4] {
-        [at[0], at[1] + extra(), at[2], at[3] + extra()]
+    fn height() -> i32 {
+        SIZE.1 + extra()
+    }
+    /// Play now, at 96 dots an inch: left, top, right, bottom.
+    fn play_at() -> [i32; 4] {
+        let bottom = height() - ROW_BOTTOM;
+        [COLUMN.1 - PLAY_BUTTON.0, bottom - PLAY_BUTTON.1, COLUMN.1, bottom]
+    }
+    fn quit_at() -> [i32; 4] {
+        let play = play_at();
+        [play[0] - BUTTON_GAP - QUIT_WIDTH, play[1], play[0] - BUTTON_GAP, play[3]]
+    }
+    /// The log path, in small muted text along the bottom of the column.
+    fn log_at() -> [i32; 4] {
+        let bottom = height() - 28;
+        [COLUMN.0, bottom - 16, COLUMN.1, bottom]
+    }
+    /// The pause button, at the right of the preset row.
+    const PAUSE: [i32; 4] = [COLUMN.1 - 110, 228, COLUMN.1, 252];
+    /// Preset `i`'s button.
+    fn preset(i: usize) -> [i32; 4] {
+        let left = COLUMN.0 + 60 * i as i32;
+        [left, 228, left + 56, 252]
+    }
+    /// Where the ring's stroke is, scaled for the display's dots an inch.
+    fn ring_centre() -> (i32, i32, i32) {
+        (scaled(RING.0), scaled(RING.1), scaled(RING.2))
     }
     const DT_LEFT: u32 = 0x0;
     const DT_CENTER: u32 = 0x1;
     const DT_VCENTER: u32 = 0x4;
+    const DT_WORDBREAK: u32 = 0x10;
     const DT_SINGLELINE: u32 = 0x20;
     const DT_NOPREFIX: u32 = 0x800;
+    const DT_END_ELLIPSIS: u32 = 0x8000;
     const DT_PATH_ELLIPSIS: u32 = 0x4000;
     const VK_RETURN: usize = 0x0D;
 
     const fn rgb(r: u32, g: u32, b: u32) -> u32 {
         r | g << 8 | b << 16
     }
-    const BACK: u32 = rgb(13, 20, 15);
-    const TRACK: u32 = rgb(30, 42, 34);
-    const GREEN: u32 = rgb(84, 210, 58);
-    const GREEN_HOT: u32 = rgb(120, 232, 92);
-    const WHITE: u32 = rgb(240, 246, 241);
-    const SOFT: u32 = rgb(160, 182, 167);
-    const DIM: u32 = rgb(122, 142, 128);
-    const EDGE: u32 = rgb(70, 92, 76);
-    const INK: u32 = rgb(8, 22, 10);
+    /// The launcher's palette.
+    const BACK: u32 = rgb(4, 7, 11);
+    const PANEL: u32 = rgb(12, 23, 34);
+    const ACCENT: u32 = rgb(34, 184, 255);
+    const TEXT: u32 = rgb(237, 243, 250);
+    const MUTED: u32 = rgb(138, 160, 182);
+    const TRACK: u32 = rgb(18, 40, 58);
+    /// The ink on the gradient (Play now's label).
+    const INK: u32 = BACK;
+    /// The ZX icon's gradient: blue, violet, magenta, and where each sits (0 to 1).
+    const STOPS: [(f32, u32); 3] = [(0.0, rgb(43, 75, 242)), (0.5, rgb(138, 43, 226)), (1.0, rgb(255, 46, 138))];
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -544,9 +580,9 @@ mod window {
     /// presets, 7 pause or resume, 0 none.
     fn button_at(x: i32, y: i32) -> u8 {
         let inside = |r: RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
-        if inside(rect(lowered(PLAY))) {
+        if inside(rect(play_at())) {
             1
-        } else if inside(rect(lowered(QUIT))) {
+        } else if inside(rect(quit_at())) {
             2
         } else if extra() > 0 {
             if let Some(i) = (0..PRESETS.len()).find(|&i| inside(rect(preset(i)))) {
@@ -561,24 +597,20 @@ mod window {
         }
     }
 
-    /// A button with a label: filled when `on`, framed otherwise.
+    /// A small button (a load preset or pause): filled with the accent when `on`, outlined
+    /// otherwise.
     ///
     /// # Safety
     /// `dc` is a device context to draw into.
     unsafe fn small(dc: HDC, at: [i32; 4], label: &str, on: bool, hot: bool) {
         unsafe {
-            let r = rect(at);
             if on {
-                fill(dc, &r, if hot { GREEN_HOT } else { GREEN });
+                rounded(dc, rect(at), 8, ACCENT, 0);
+                text(dc, label, at, 12, 600, INK, DT_CENTER | DT_VCENTER);
             } else {
-                if hot {
-                    fill(dc, &r, TRACK);
-                }
-                let edge = CreateSolidBrush(EDGE);
-                FrameRect(dc, &r, edge);
-                DeleteObject(edge);
+                rounded(dc, rect(at), 8, if hot { TRACK } else { PANEL }, ACCENT);
+                text(dc, label, at, 12, 400, if hot { TEXT } else { MUTED }, DT_CENTER | DT_VCENTER);
             }
-            text(dc, label, at, 14, if on { 600 } else { 400 }, if on { INK } else { SOFT }, DT_CENTER | DT_VCENTER);
         }
     }
 
@@ -617,6 +649,203 @@ mod window {
         }
     }
 
+    /// A paragraph in a box, wrapped over as many lines as it needs.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn paragraph(dc: HDC, what: &str, at: [i32; 4], size: i32, weight: i32, colour: u32) {
+        unsafe {
+            let face = wide(if darner_core::i18n::chinese() { "Microsoft YaHei UI" } else { "Segoe UI" });
+            let font = CreateFontW(-scaled(size), 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 5, 0, face.as_ptr());
+            let old = SelectObject(dc, font);
+            SetTextColor(dc, colour);
+            let mut r = rect(at);
+            let w = wide(what);
+            DrawTextW(dc, w.as_ptr(), -1, &mut r, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+            SelectObject(dc, old);
+            DeleteObject(font);
+        }
+    }
+
+    /// The gradient's colour at `t` (0 at the blue stop, 1 at the magenta one), lifted by
+    /// `brighten` for a button under the pointer.
+    fn gradient_at(t: f32, brighten: u32) -> u32 {
+        let t = t.clamp(0.0, 1.0);
+        let i = if t < 0.5 { 0 } else { 1 };
+        let span = STOPS[i + 1].0 - STOPS[i].0;
+        let local = (t - STOPS[i].0) / span;
+        let (from, to) = (STOPS[i].1, STOPS[i + 1].1);
+        let mix = |a: u32, b: u32| {
+            let v = a as f32 + (b as f32 - a as f32) * local + brighten as f32;
+            (v.round() as u32).min(255)
+        };
+        rgb(mix(from & 0xFF, to & 0xFF), mix(from >> 8 & 0xFF, to >> 8 & 0xFF), mix(from >> 16 & 0xFF, to >> 16 & 0xFF))
+    }
+
+    /// The gradient across `r`, left to right, as one-pixel slices (GDI has no gradient
+    /// brush), filled as far as `frac`.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn gradient(dc: HDC, r: RECT, frac: f32, brighten: u32) {
+        unsafe {
+            let width = (r.right - r.left).max(1);
+            let filled = (width as f32 * frac.clamp(0.0, 1.0)).round() as i32;
+            for x in 0..filled {
+                let slice = RECT { left: r.left + x, right: r.left + x + 1, ..r };
+                fill(dc, &slice, gradient_at(x as f32 / width as f32, brighten));
+            }
+        }
+    }
+
+    /// A rounded box, filled with `colour`; `edge` of 0 for no outline.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn rounded(dc: HDC, r: RECT, radius: i32, colour: u32, edge: u32) {
+        unsafe {
+            let brush = CreateSolidBrush(colour);
+            let old_brush = SelectObject(dc, brush);
+            let pen = if edge == 0 { std::ptr::null_mut() } else { CreatePen(PS_SOLID, 1, edge) };
+            let old_pen = if edge == 0 {
+                SelectObject(dc, GetStockObject(NULL_PEN))
+            } else {
+                SelectObject(dc, pen)
+            };
+            RoundRect(dc, r.left, r.top, r.right, r.bottom, scaled(radius), scaled(radius));
+            SelectObject(dc, old_pen);
+            if edge != 0 {
+                DeleteObject(pen);
+            }
+            SelectObject(dc, old_brush);
+            DeleteObject(brush);
+        }
+    }
+
+    /// Play now: the gradient, rounded, with dark ink.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn primary(dc: HDC, at: [i32; 4], label: &str, hot: bool) {
+        unsafe {
+            let r = rect(at);
+            let region = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, scaled(10), scaled(10));
+            if region.is_null() {
+                gradient(dc, r, 1.0, 0);
+            } else {
+                SaveDC(dc);
+                SelectClipRgn(dc, region);
+                gradient(dc, r, 1.0, if hot { 24 } else { 0 });
+                RestoreDC(dc, -1);
+                DeleteObject(region);
+            }
+            text(dc, label, at, 14, 600, INK, DT_CENTER | DT_VCENTER);
+        }
+    }
+
+    /// Quit: outlined, filled only under the pointer.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn outline(dc: HDC, at: [i32; 4], label: &str, hot: bool) {
+        unsafe {
+            rounded(dc, rect(at), 10, if hot { TRACK } else { PANEL }, ACCENT);
+            text(dc, label, at, 14, 400, if hot { TEXT } else { MUTED }, DT_CENTER | DT_VCENTER);
+        }
+    }
+
+    /// A point on a circle, `degrees` clockwise from 12 o'clock.
+    fn point(cx: i32, cy: i32, radius: f64, degrees: f64) -> (i32, i32) {
+        let angle = (degrees - 90.0).to_radians();
+        ((cx as f64 + radius * angle.cos()).round() as i32, (cy as f64 + radius * angle.sin()).round() as i32)
+    }
+
+    /// A round-capped pen `width` wide, for the ring's strokes.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn stroke_pen(colour: u32, width: i32) -> HPEN {
+        unsafe {
+            let brush = LOGBRUSH { lbStyle: BS_SOLID, lbColor: colour, lbHatch: 0 };
+            ExtCreatePen(
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND) as u32,
+                width.max(1) as u32,
+                &brush,
+                0,
+                std::ptr::null(),
+            )
+        }
+    }
+
+    /// One short line of the ring, between two angles, in `colour`.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn stroke(dc: HDC, from: (i32, i32), to: (i32, i32), colour: u32, width: i32) {
+        unsafe {
+            let pen = stroke_pen(colour, width);
+            let old = SelectObject(dc, pen);
+            MoveToEx(dc, from.0, from.1, std::ptr::null_mut());
+            LineTo(dc, to.0, to.1);
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
+    }
+
+    /// An arc of the ring from `from` to `to` degrees, its colour walking `colour` along it
+    /// (short segments, because GDI has no gradient pen).
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn arc(dc: HDC, from: f64, to: f64, colour: impl Fn(f32) -> u32) {
+        unsafe {
+            let sweep = to - from;
+            if sweep <= 0.0 {
+                return;
+            }
+            let (cx, cy, radius) = ring_centre();
+            let width = scaled(RING_WIDTH);
+            let steps = (sweep / 3.0).ceil().max(1.0) as i32;
+            for i in 0..steps {
+                let a = from + sweep * f64::from(i) / f64::from(steps);
+                let b = from + sweep * f64::from(i + 1) / f64::from(steps);
+                let t = (((a + b) / 2.0 - from) / sweep) as f32;
+                stroke(
+                    dc,
+                    point(cx, cy, radius as f64, a),
+                    point(cx, cy, radius as f64, b),
+                    colour(t),
+                    width,
+                );
+            }
+        }
+    }
+
+    /// The ring: a dim track round the whole circle, then each step's arc — done ones solid
+    /// accent, the one going on filled as far as it is — in the order the steps come.
+    ///
+    /// # Safety
+    /// `dc` is a device context to draw into.
+    unsafe fn ring(dc: HDC, step: usize, frac: f32) {
+        unsafe {
+            arc(dc, 0.0, 360.0, |_| TRACK);
+            let mut start = 0.0;
+            for (i, sweep) in ARCS.iter().enumerate() {
+                if step > i + 1 {
+                    arc(dc, start, start + sweep, |_| ACCENT);
+                } else if step == i + 1 {
+                    // The gradient walks the stops once round the ring: blue at 12 o'clock,
+                    // violet at 6, magenta back at 12 — so each step's arc sits in its own
+                    // part of it and keeps its colours as it fills.
+                    let base = (start / 360.0) as f32;
+                    let span = (sweep / 360.0) as f32;
+                    arc(dc, start, start + sweep * f64::from(frac.clamp(0.0, 1.0)), move |t| gradient_at(base + t * span, 0));
+                }
+                start += sweep;
+            }
+        }
+    }
+
     /// # Safety
     /// `dc` is a device context the size of the client area.
     unsafe fn paint(dc: HDC, client: &RECT) {
@@ -629,28 +858,48 @@ mod window {
             step = format!("{step}  -  {resume}");
         }
         let hover = HOVER.load(Ordering::Relaxed);
+        let frac = if p.total > 0 { (p.done.min(p.total) as f32 / p.total as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let percent = if p.total > 0 { p.done.min(p.total) * 100 / p.total } else { 0 };
         unsafe {
             fill(dc, client, BACK);
-            // A green line along the top, the project's colour.
-            fill(dc, &RECT { left: 0, top: 0, right: client.right, bottom: scaled(3) }, GREEN);
             SetBkMode(dc, 1);
-            let right = SIZE.0 - MARGIN;
-            text(dc, super::tr("preload.title"), [MARGIN, 20, right, 52], 24, 600, WHITE, DT_LEFT);
-            text(dc, &step, [MARGIN, 58, right, 80], 15, 400, SOFT, DT_LEFT);
-            let bar = rect([MARGIN, 92, right, 104]);
+            // The panel the content sits on, framed in the project's blue.
+            let frame = RECT {
+                left: scaled(INSET),
+                top: scaled(INSET),
+                right: client.right - scaled(INSET),
+                bottom: client.bottom - scaled(INSET),
+            };
+            rounded(dc, frame, 16, PANEL, ACCENT);
+            // The ring on the left: the step number in it, the step's percentage under it.
+            ring(dc, p.step, frac);
+            let (cx, cy, _) = ring_centre();
+            let half = scaled(70);
+            let label = format!("{}/{}", p.step, ARCS.len());
+            let readout = format!("{percent} %");
+            text(dc, &label, [cx - half, cy - scaled(22), cx + half, cy], 18, 600, TEXT, DT_CENTER | DT_VCENTER);
+            text(
+                dc,
+                &readout,
+                [cx - half, cy + scaled(2), cx + half, cy + scaled(20)],
+                11,
+                400,
+                MUTED,
+                DT_CENTER | DT_VCENTER,
+            );
+            let (left, right) = COLUMN;
+            text(dc, super::tr("preload.title"), [left, 36, right, 70], 24, 600, TEXT, DT_LEFT | DT_VCENTER);
+            text(dc, &step, [left, 74, right, 92], 13, 400, MUTED, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            text(dc, &count, [left, 97, right, 115], 14, 400, TEXT, DT_LEFT | DT_VCENTER);
+            // The bar under the text, the gradient across the column.
+            let bar = rect([left, 124, right, 132]);
             fill(dc, &bar, TRACK);
-            if p.total > 0 {
-                let width = i64::from(bar.right - bar.left) * p.done.min(p.total) as i64 / p.total as i64;
-                fill(dc, &RECT { right: bar.left + width as i32, ..bar }, GREEN);
-            }
-            text(dc, &count, [MARGIN, 114, right, 136], 15, 400, WHITE, DT_LEFT);
-            text(dc, &activity, [MARGIN, 138, right, 158], 13, 400, SOFT, DT_LEFT);
-            text(dc, super::tr("preload.description"), [MARGIN, 172, right, 192], 13, 400, DIM, DT_LEFT);
-            text(dc, super::tr(hint), [MARGIN, 192, right, 212], 13, 400, DIM, DT_LEFT);
-            if !log.is_empty() {
-                let shown = super::tr_format("preload.log", &[&log]);
-                text(dc, &shown, [MARGIN, 276 + extra(), right, 296 + extra()], 11, 400, DIM, DT_LEFT | DT_PATH_ELLIPSIS);
-            }
+            gradient(dc, bar, frac, 0);
+            text(dc, &activity, [left, 139, right, 155], 12, 400, MUTED, DT_LEFT | DT_VCENTER | DT_END_ELLIPSIS);
+            let mut hint_text = String::from(super::tr("preload.description"));
+            hint_text.push('\n');
+            hint_text.push_str(super::tr(hint));
+            paragraph(dc, &hint_text, [left, 160, right, 200], 12, 400, MUTED);
             if extra() > 0 {
                 let (load, paused) = (LOAD.load(Ordering::Relaxed), PAUSED.load(Ordering::Relaxed));
                 let now = if paused {
@@ -660,26 +909,24 @@ mod window {
                 } else {
                     super::tr_format("preload.load_now", &[&load])
                 };
-                text(dc, &now, [MARGIN, 218, right, 240], 13, 400, SOFT, DT_LEFT);
-                for (i, p) in PRESETS.iter().enumerate() {
-                    let label = if *p >= 100 { super::tr("preload.load_max_button").to_string() } else { format!("{p} %") };
-                    small(dc, preset(i), &label, load == *p, hover as usize == 3 + i);
+                text(dc, &now, [left, 204, right, 220], 12, 400, MUTED, DT_LEFT | DT_VCENTER);
+                for (i, preset_load) in PRESETS.iter().enumerate() {
+                    let label = if *preset_load >= 100 {
+                        super::tr("preload.load_max_button").to_string()
+                    } else {
+                        format!("{preset_load} %")
+                    };
+                    small(dc, preset(i), &label, load == *preset_load, hover as usize == 3 + i);
                 }
                 let label = super::tr(if paused { "preload.resume_button" } else { "preload.pause" });
                 small(dc, PAUSE, label, paused, hover == 7);
             }
-            let (play_at, quit_at) = (lowered(PLAY), lowered(QUIT));
-            let play = rect(play_at);
-            fill(dc, &play, if hover == 1 { GREEN_HOT } else { GREEN });
-            text(dc, super::tr("preload.play_now"), play_at, 15, 600, INK, DT_CENTER | DT_VCENTER);
-            let quit = rect(quit_at);
-            if hover == 2 {
-                fill(dc, &quit, TRACK);
+            if !log.is_empty() {
+                let shown = super::tr_format("preload.log", &[&log]);
+                text(dc, &shown, log_at(), 11, 400, MUTED, DT_LEFT | DT_VCENTER | DT_PATH_ELLIPSIS);
             }
-            let edge = CreateSolidBrush(EDGE);
-            FrameRect(dc, &quit, edge);
-            DeleteObject(edge);
-            text(dc, super::tr("preload.quit"), quit_at, 15, 400, SOFT, DT_CENTER | DT_VCENTER);
+            outline(dc, quit_at(), super::tr("preload.quit"), hover == 2);
+            primary(dc, play_at(), super::tr("preload.play_now"), hover == 1);
         }
     }
 
@@ -755,6 +1002,36 @@ mod window {
         }
     }
 
+    /// The title bar in the window's own colours, as the launcher has it: dark mode, the
+    /// caption `#04070B`, the text `#EDF3FA`.
+    ///
+    /// `dwmapi.dll` is found by hand, so nothing depends on it at load time: an older Windows
+    /// refuses the attributes (each on its own) and a Windows without the library keeps its own
+    /// title bar. None of it can fail the window.
+    ///
+    /// # Safety
+    /// `hwnd` is a window of ours.
+    unsafe fn dark_title(hwnd: HWND) {
+        unsafe {
+            let library = wide("dwmapi.dll");
+            let module = LoadLibraryW(library.as_ptr());
+            if module.is_null() {
+                return;
+            }
+            let Some(set) = GetProcAddress(module, b"DwmSetWindowAttribute\0".as_ptr()) else { return };
+            let set: unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32 = std::mem::transmute(set);
+            // DWMWA_USE_IMMERSIVE_DARK_MODE (20).
+            let dark: i32 = 1;
+            let _ = set(hwnd, 20, (&dark as *const i32).cast(), size_of::<i32>() as u32);
+            // DWMWA_CAPTION_COLOR (35): #04070B.
+            let caption: u32 = BACK;
+            let _ = set(hwnd, 35, (&caption as *const u32).cast(), size_of::<u32>() as u32);
+            // DWMWA_TEXT_COLOR (36): #EDF3FA.
+            let text: u32 = TEXT;
+            let _ = set(hwnd, 36, (&text as *const u32).cast(), size_of::<u32>() as u32);
+        }
+    }
+
     /// Shows the window and returns once it is gone: the preload ended, or a choice was made.
     /// Without a window it waits for the preload's end.
     pub(super) fn show() {
@@ -779,7 +1056,7 @@ mod window {
             AdjustWindowRect(&mut r, style, 0);
             let (w, h) = (r.right - r.left, r.bottom - r.top);
             let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
-            let title = wide("Darner");
+            let title = wide("ZeeX");
             let hwnd = CreateWindowExW(
                 0,
                 class.as_ptr(),
@@ -798,6 +1075,7 @@ mod window {
                 println!("(The preload's window could not be made: {}. It goes on here.)", std::io::Error::last_os_error());
             }
             if !hwnd.is_null() {
+                dark_title(hwnd);
                 SetTimer(hwnd, 1, 250, None);
                 ShowWindow(hwnd, SW_SHOW);
                 SetForegroundWindow(hwnd);
@@ -813,6 +1091,31 @@ mod window {
             while !ENDED.load(Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_gradient_walks_the_icons_three_stops() {
+            assert_eq!(gradient_at(0.0, 0), STOPS[0].1);
+            assert_eq!(gradient_at(0.5, 0), STOPS[1].1);
+            assert_eq!(gradient_at(1.0, 0), STOPS[2].1);
+            // between the stops, one channel keeps its place and the others move
+            let quarter = gradient_at(0.25, 0);
+            let three_quarters = gradient_at(0.75, 0);
+            assert_ne!(quarter, three_quarters);
+            assert_eq!(quarter >> 8 & 0xFF, 59);
+            // a hover only brightens
+            assert!(gradient_at(0.5, 24) > gradient_at(0.5, 0));
+        }
+
+        #[test]
+        fn the_three_arcs_are_a_quarter_a_quarter_and_a_half() {
+            assert_eq!(ARCS, [90.0, 90.0, 180.0]);
+            assert_eq!(ARCS.iter().sum::<f64>(), 360.0);
         }
     }
 }
@@ -969,16 +1272,25 @@ mod demo {
     use super::*;
 
     /// `DARNER_PRELOAD_DEMO=<seconds>`: the window with a count that moves, to look at it.
+    /// `DARNER_PRELOAD_DEMO_STEP`, `_DONE` and `_TOTAL` show another step and count.
     #[test]
     #[ignore = "opens a window; run with DARNER_PRELOAD_DEMO"]
     fn the_window_for_a_look() {
         let Some(secs) = std::env::var("DARNER_PRELOAD_DEMO").ok().and_then(|v| v.parse::<u64>().ok()) else { return };
+        let number = |name: &str, fallback: u64| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(fallback);
+        let (step, done, total) = (
+            number("DARNER_PRELOAD_DEMO_STEP", 2) as usize,
+            number("DARNER_PRELOAD_DEMO_DONE", 21000),
+            number("DARNER_PRELOAD_DEMO_TOTAL", 83559),
+        );
         ENDED.store(false, Ordering::Relaxed);
         *PROGRESS.lock().unwrap() = Progress {
-            step: 2,
-            done: 21000,
-            total: 83559,
+            step,
+            done,
+            total,
             since: Instant::now().checked_sub(std::time::Duration::from_secs(640)),
+            step_since: Instant::now().checked_sub(std::time::Duration::from_secs(754)),
+            activity: if step >= 2 { Activity::Building } else { Activity::None },
             ..Progress::NEW
         };
         std::thread::spawn(move || {
