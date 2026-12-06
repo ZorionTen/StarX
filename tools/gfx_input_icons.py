@@ -76,6 +76,20 @@ the shapes are shared, and if the movie passes `--size` the key box ladders 28 -
 with the abbreviation 13 -> 12 -> 11. It draws no badge, so the shoulder-letter and
 centre-dot steps of `--both` have nothing to drop.
 
+`--sheet` is the player's design sheet: one white rounded tile per prompt, 60x60 at
+x 1..61, y 1..61, so its own ink ends 3 units short of the x 64 a list prompt's label
+starts at. The pad glyph is drawn large in its retail colours (grey sticks with L/R,
+the D-pad plate and cross, green A, red B, blue X, yellow Y, grey bumper and trigger
+pills, bars for Menu, panes for View, a grey mouse) and the bound key over it in
+magenta #FF00CC, at the sheet's corner for that prompt: letters, words (TAB, ESC,
+SPACE), the mouse and arrow strokes, the Shift mark and the space bar. The D-pad cells
+(4-11) carry no key. `SHEET` is that sheet as data -- the pad, its box centre and size,
+and the list of keys and their boxes, cell by cell. Shapes are shared as in the other
+composed modes, and if the movie passes `--size` the key box ladders 28 -> 26 -> 24,
+then the pad 34 -> 32 -> 30, then the tile's outline thins to 1.8, printing each
+attempt's size. `--sheet-mono` re-authors the same layout in two colours (pad grey, key
+white) so the price of the palette can be measured.
+
 The result is written next to its input and is the user's own derived file; it never
 belongs in the repository (it carries the retail movie's AS3 bytecode).
 
@@ -84,6 +98,7 @@ Usage:
                                        [--offset 293433344] [--size 28148]
                                        [--bindings <bindings.ini>]
                                        [--both | --both-wide | --both-diagonal | --both-tile]
+                                       [--sheet [--sheet-mono]]
 
 `--font` is a copy of your own: Barlow Condensed SemiBold (SIL Open Font License), not in
 this repository. Any font that has the letters, digits and words used below works; the
@@ -402,7 +417,8 @@ def svg_path(d):
 
 # --- layers: (fill rgba | None, line (width_px, rgba) | None, contours) ------------------
 
-def text_layer(font, text, x, y, size, spacing, anchor="middle", baseline="central"):
+def text_layer(font, text, x, y, size, spacing, anchor="middle", baseline="central",
+               fill=BLACK):
     """Glyph outlines placed as SVG would: text-anchor middle, letter-spacing after
     every glyph, dominant-baseline central = y + (ascender + descender) / 2 em."""
     s = size / font.upm
@@ -415,7 +431,7 @@ def text_layer(font, text, x, y, size, spacing, anchor="middle", baseline="centr
         for c in font.contours(g):
             contours.append(_glyph_contour(c, s, pen, base))
         pen += font.advance(g) * s + spacing
-    return (BLACK, None, contours)
+    return (fill, None, contours)
 
 
 def _glyph_contour(pts, s, dx, dy):
@@ -449,11 +465,11 @@ def keycap(w):
     return (WHITE, (10.0, BLACK), [rounded_rect(8, 8, w - 16, SOURCE_H - 16, 36)])
 
 
-def strokes(d_list, width=6.0, tx=0.0, ty=0.0, scale=1.0):
+def strokes(d_list, width=6.0, tx=0.0, ty=0.0, scale=1.0, colour=BLACK):
     contours = []
     for d in d_list:
         contours += transform(svg_path(d), scale, scale, tx, ty)
-    return (None, (width * scale, BLACK), contours)
+    return (None, (width * scale, colour), contours)
 
 
 ICON = {  # gen_keys.mjs I{} paths, 40x40 boxes
@@ -1095,6 +1111,346 @@ TILE_LABEL_TRACK = 0.35
 TILE_ART_BOX = 28.0    # ladder step 1; 26 then 24 if the movie passes --size
 TILE_TARGET = RETAIL_SIZE - 256   # 27892, the same reserve as the other slot-safe mode
 
+# --sheet: the player's design sheet (sheet-custom-FULL.png) as one tile per prompt.
+# Each tile is a white rounded square at x 1..61, y 1..61 -- wholly inside the 64-unit
+# slot and 3 units clear of the x 64 label a list prompt starts at -- holding the pad
+# glyph in its retail colours with the bound key drawn over it in magenta. The table
+# below is that sheet, cell by cell: `pad`/`keys` name the art, `c` the box centre and
+# `box` the box size, all in canvas px. Empty `keys` is a D-pad cell (the sheet draws no
+# keyboard key there).
+SHEET_X = 1.0
+SHEET_Y = 1.0
+SHEET_W = 60.0
+SHEET_H = 60.0
+SHEET_R = 11.0
+SHEET_STROKE = 2.2     # ladder step 6 drops this to 1.8
+SHEET_TARGET = RETAIL_SIZE - 256   # 27892, as in the other slot-safe modes
+
+MAGENTA = (255, 0, 204, 255)      # #FF00CC, the sheet's key colour
+PAD_GREY = (92, 92, 94, 255)      # stick/pill/button bodies
+PAD_LIGHT = (208, 208, 208, 255)  # L/R letters, menu bars, view panes
+PAD_TRI = (188, 188, 188, 255)    # the stick's direction chevrons
+BTN_FILL = {"A": (62, 188, 63, 255), "B": (222, 52, 46, 255),
+            "X": (65, 140, 255, 255), "Y": (250, 205, 40, 255)}
+
+
+def _pad(kind, c, box, **kw):
+    d = {"k": kind, "c": c, "box": box}
+    d.update(kw)
+    return d
+
+
+def _key(kind, c, box, **kw):
+    d = {"k": kind, "c": c, "box": box}
+    d.update(kw)
+    return d
+
+
+def _letter(t, c=(19.0, 19.0), box=(28.0, 28.0)):
+    return _key("letter", c, box, t=t)
+
+
+def _word(t, c=(21.0, 19.0), box=(32.0, 18.0)):
+    return _key("word", c, box, t=t)
+
+
+def _mouse(mode, c=(18.0, 22.0), box=(24.0, 34.0)):
+    return _key("mouse", c, box, mode=mode)
+
+
+def _quad():
+    """W/D/A/S at the four corners, the sheet's composite for the stick's four ways."""
+    return [_letter("W", (17.5, 17.5), (25, 25)), _letter("D", (45, 17.5), (25, 25)),
+            _letter("A", (17.5, 44), (25, 25)), _letter("S", (44, 44), (25, 25))]
+
+
+SHEET = {
+    # 4-11: the D-pad, no key. The plate is the sheet's single-arm D-pad, the plus its
+    # whole cross, the half-crosses tint the arms that are not pressed.
+    4: {"pad": _pad("plate", (35, 35), (42, 42), d="up"), "keys": []},
+    5: {"pad": _pad("plate", (35, 35), (42, 42), d="down"), "keys": []},
+    6: {"pad": _pad("plate", (35, 35), (42, 42), d="left"), "keys": []},
+    7: {"pad": _pad("plate", (35, 35), (42, 42), d="right"), "keys": []},
+    8: {"pad": _pad("cross", (31.5, 31.5), (50, 50), mode="all"), "keys": []},
+    9: {"pad": _pad("cross", (31.5, 31.5), (50, 50), mode="all"), "keys": []},
+    10: {"pad": _pad("cross", (31.5, 31.5), (50, 50), mode="ud"), "keys": []},
+    11: {"pad": _pad("cross", (31.5, 31.5), (50, 50), mode="lr"), "keys": []},
+    # 12-20: left stick with the movement keys at the sheet's corners.
+    12: {"pad": _pad("stick", (37, 37), (40, 40), who="L", dirs=("up",)),
+         "keys": [_letter("W", (18, 19), (26, 26))]},
+    13: {"pad": _pad("stick", (38, 36), (38, 38), who="L", dirs=("down",)),
+         "keys": [_letter("S", (19, 31), (28, 40))]},
+    14: {"pad": _pad("stick", (37, 37), (40, 40), who="L", dirs=("left",)),
+         "keys": [_letter("A", (17, 19), (24, 30))]},
+    15: {"pad": _pad("stick", (37, 37), (40, 40), who="L", dirs=("right",)),
+         "keys": [_letter("D", (45, 19), (24, 30))]},
+    16: {"pad": _pad("stick", (39, 39), (34, 34), who="L"),
+         "keys": [_key("shift", (19, 19), (28, 28))]},
+    17: {"pad": _pad("stick", (33, 32), (30, 30), who="L", dirs=("up", "down", "left", "right")),
+         "keys": _quad()},
+    18: {"pad": _pad("stick", (38, 38), (36, 36), who="L", dirs=("up", "down")),
+         "keys": [_letter("W", (18, 18), (26, 26)), _letter("S", (44, 44), (26, 26))]},
+    19: {"pad": _pad("stick", (36, 36), (36, 36), who="L", dirs=("left", "right")),
+         "keys": [_letter("A", (17.5, 44), (25, 25)), _letter("D", (45, 17.5), (25, 25))]},
+    20: {"pad": _pad("stick", (33, 32), (30, 30), who="L", dirs=("up", "down", "left", "right")),
+         "keys": _quad()},
+    # 21-29: right stick, the mouse looking around.
+    21: {"pad": _pad("stick", (37, 37), (40, 40), who="R", dirs=("up",)),
+         "keys": [_mouse("up")]},
+    22: {"pad": _pad("stick", (37, 37), (40, 40), who="R", dirs=("down",)),
+         "keys": [_mouse("down", (18, 21))]},
+    23: {"pad": _pad("stick", (37, 38), (38, 38), who="R", dirs=("left",)),
+         "keys": [_mouse("left", (22, 20), (32, 28))]},
+    24: {"pad": _pad("stick", (37, 38), (38, 38), who="R", dirs=("right",)),
+         "keys": [_mouse("right", (22, 20), (32, 28))]},
+    25: {"pad": _pad("stick", (37, 37), (40, 40), who="R"),
+         "keys": [_mouse("plain", (18, 21))]},
+    26: {"pad": _pad("stick", (37, 37), (40, 40), who="R", dirs=("up", "down", "left", "right")),
+         "keys": [_mouse("plain", (18, 20))]},
+    27: {"pad": _pad("stick", (37, 37), (40, 40), who="R", dirs=("up", "down")),
+         "keys": [_mouse("updown", (19, 24), (24, 38))]},
+    28: {"pad": _pad("stick", (37, 38), (38, 38), who="R", dirs=("left", "right")),
+         "keys": [_mouse("leftright", (22, 21), (34, 28))]},
+    29: {"pad": _pad("stick", (37, 37), (40, 40), who="R", dirs=("up", "down", "left", "right")),
+         "keys": [_mouse("plain", (18, 20))]},
+    # 30-39: the face buttons, shoulders, Menu and View.
+    30: {"pad": _pad("button", (40, 40.5), (33, 33), who="A"),
+         "keys": [_key("spacemark", (24, 9), (28, 8)),
+                  _word("SPACE", (23, 23), (34, 14))]},
+    31: {"pad": _pad("button", (40, 40.5), (33, 33), who="B"),
+         "keys": [_letter("R", (19, 20), (26, 30))]},
+    32: {"pad": _pad("button", (40, 40.5), (33, 33), who="X"),
+         "keys": [_letter("X", (18, 20), (26, 30))]},
+    33: {"pad": _pad("button", (40, 40.5), (33, 33), who="Y"),
+         "keys": [_letter("F", (19, 20), (22, 30))]},
+    34: {"pad": _pad("pill", (39, 43), (36, 19), who="LB"),
+         "keys": [_word("TAB", (22, 19), (34, 18))]},
+    35: {"pad": _pad("pill", (43, 39), (26, 36), who="LT"),
+         "keys": [_mouse("plain", (17, 20))]},
+    36: {"pad": _pad("pill", (39, 43), (36, 19), who="RB"),
+         "keys": [_letter("Q", (19, 21), (24, 30))]},
+    37: {"pad": _pad("pill", (43, 39), (26, 36), who="RT"),
+         "keys": [_mouse("plain", (17, 20))]},
+    38: {"pad": _pad("menu", (40, 40.5), (33, 33)),
+         "keys": [_word("ESC", (21, 19), (32, 18))]},
+    39: {"pad": _pad("view", (40, 40.5), (33, 33)),
+         "keys": [_letter("V", (18, 22), (26, 30))]},
+    # 58, 59: the stick compositions again (rotate / all directions).
+    58: {"pad": _pad("stick", (33, 32), (30, 30), who="L", dirs=("up", "down", "left", "right")),
+         "keys": _quad()},
+    59: {"pad": _pad("stick", (37, 37), (40, 40), who="R", dirs=("up", "down", "left", "right")),
+         "keys": [_mouse("plain", (18, 20))]},
+}
+
+
+def plus_contour(cx, cy, L, a, r=2.0):
+    """One clockwise contour of a plus, every corner filleted with `r` (y down)."""
+    P = [(cx - a, cy - L), (cx + a, cy - L), (cx + a, cy - a), (cx + L, cy - a),
+         (cx + L, cy + a), (cx + a, cy + a), (cx + a, cy + L), (cx - a, cy + L),
+         (cx - a, cy + a), (cx - L, cy + a), (cx - L, cy - a), (cx - a, cy - a)]
+
+    def unit(p, q):
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        d = math.hypot(dx, dy) or 1.0
+        return dx / d, dy / d
+    start, edges = None, []
+    n = len(P)
+    for i in range(n):
+        p = P[i]
+        u1 = unit(p, P[i - 1])
+        u2 = unit(p, P[(i + 1) % n])
+        entry = (p[0] + u1[0] * r, p[1] + u1[1] * r)
+        exit_ = (p[0] + u2[0] * r, p[1] + u2[1] * r)
+        if start is None:
+            start = entry
+        edges.append(("Q", p, exit_))
+        q = P[(i + 1) % n]
+        uq = unit(q, p)
+        edges.append(("L", (q[0] + uq[0] * r, q[1] + uq[1] * r)))
+    return (start, edges)
+
+
+def sheet_tile(stroke=SHEET_STROKE):
+    """The sheet's white rounded tile: x 1..61, y 1..61, 3 units clear of the label."""
+    return badge_box(SHEET_X, SHEET_Y, SHEET_W, SHEET_H, SHEET_R, stroke)
+
+
+def sheet_tri(d, cx, cy, r, half=3.6, h=4.2):
+    """A small filled chevron on the stick, `r` units from its centre, pointing `d`."""
+    n = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[d]
+    px, py = -n[1], n[0]
+    apex = (cx + n[0] * (r + h), cy + n[1] * (r + h))
+    b1 = (cx + n[0] * r + px * half, cy + n[1] * r + py * half)
+    b2 = (cx + n[0] * r - px * half, cy + n[1] * r - py * half)
+    return (PAD_TRI, None, [polyline([apex, b1, b2], closed=True)])
+
+
+def sheet_stick(font, spec):
+    """The sheet's thumbstick: a grey disc, a light rim, its L/R letter, and a chevron
+    per direction the prompt stands for. Authored to fill its 40-unit box."""
+    layers = [(PAD_GREY, None, [rounded_rect(5.0, 5.0, 30.0, 30.0, 15.0)]),
+              (None, (1.9, PAD_LIGHT), [rounded_rect(6.6, 6.6, 26.8, 26.8, 13.4)]),
+              text_layer(font, spec.get("who", "L"), 20, 20, 26, 0.0, fill=PAD_LIGHT)]
+    for d in spec.get("dirs", ()):
+        layers.append(sheet_tri(d, 20, 20, 15.0, 3.8, 4.4))
+    return layers
+
+
+def sheet_plate(d):
+    """The sheet's one-arm D-pad: a keycap-like plate with the arm's arrow."""
+    return [(BLACK, None, [rounded_rect(2.5, 30.0, 35, 5.6, 2.8)]),
+            (None, (3.6, BLACK), [rounded_rect(1.5, 1.5, 37, 37, 9)]),
+            strokes(ICON[d], width=5.2, tx=9.6, ty=5.4, scale=0.52)]
+
+
+def sheet_cross(mode):
+    """The sheet's D-pad cross: a black plus with white arrows and a centre dot. In the
+    halves (`ud`, `lr`) the arms that are not pressed are grey and lie over the others."""
+    L, a = 19.0, 8.2
+    layers = []
+    if mode == "all":
+        layers.append((BLACK, None, [plus_contour(20, 20, L, a, 2.0)]))
+        for d in ("up", "down", "left", "right"):
+            layers.append(sheet_arm_tri(d, WHITE, 4.6, a, L))
+        layers.append((WHITE, None, [rounded_rect(15.4, 15.4, 9.2, 9.2, 4.6)]))
+        return layers
+    if mode == "ud":
+        layers.append((BLACK, None, [rounded_rect(20 - a, 20 - L, 2 * a, 2 * L, 2.0)]))
+        layers.append(sheet_arm_tri("up", WHITE, 4.6, a, L))
+        layers.append(sheet_arm_tri("down", WHITE, 4.6, a, L))
+        layers.append((PAD_TRI, None, [rounded_rect(20 - L, 20 - a, 2 * L, 2 * a, 2.0)]))
+        layers.append(sheet_arm_tri("left", WHITE, 4.6, a, L))
+        layers.append(sheet_arm_tri("right", WHITE, 4.6, a, L))
+        layers.append((WHITE, None, [rounded_rect(15.4, 15.4, 9.2, 9.2, 4.6)]))
+        return layers
+    layers.append((BLACK, None, [rounded_rect(20 - L, 20 - a, 2 * L, 2 * a, 2.0)]))
+    layers.append(sheet_arm_tri("left", WHITE, 4.6, a, L))
+    layers.append(sheet_arm_tri("right", WHITE, 4.6, a, L))
+    layers.append((PAD_TRI, None, [rounded_rect(20 - a, 20 - L, 2 * a, 2 * L, 2.0)]))
+    layers.append(sheet_arm_tri("up", WHITE, 4.6, a, L))
+    layers.append(sheet_arm_tri("down", WHITE, 4.6, a, L))
+    layers.append((WHITE, None, [rounded_rect(15.4, 15.4, 9.2, 9.2, 4.6)]))
+    return layers
+
+
+def sheet_arm_tri(d, fill, half, a, L):
+    """A white arrow inside one arm of the cross."""
+    n = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[d]
+    px, py = -n[1], n[0]
+    apex = (20 + n[0] * (L - 3.0), 20 + n[1] * (L - 3.0))
+    b1 = (20 + n[0] * 7.0 + px * half, 20 + n[1] * 7.0 + py * half)
+    b2 = (20 + n[0] * 7.0 - px * half, 20 + n[1] * 7.0 - py * half)
+    return (fill, None, [polyline([apex, b1, b2], closed=True)])
+
+
+def sheet_button(font, who):
+    """A B X Y: a coloured disc with its letter (black on the yellow one)."""
+    col = BTN_FILL[who]
+    ink = BLACK if who == "Y" else WHITE
+    return [(col, None, [rounded_rect(1.5, 1.5, 37, 37, 18.5)]),
+            (None, (1.7, BLACK), [rounded_rect(3.2, 3.2, 33.6, 33.6, 16.8)]),
+            text_layer(font, who, 20, 20, 27, 0.0, fill=ink)]
+
+
+def sheet_pill(font, who):
+    """LB/RB as a short pill, LT/RT as a tall one, the sheet's grey shoulders."""
+    tall = who in ("LT", "RT")
+    if tall:
+        box = rounded_rect(6, 1.5, 28, 37, 14)
+    else:
+        box = rounded_rect(1.5, 6.5, 37, 27, 13.5)
+    return [(PAD_GREY, None, [box]),
+            text_layer(font, who, 20, 20, 16.0, 0.6, fill=PAD_LIGHT)]
+
+
+def sheet_menu():
+    """Menu: the sheet's round button with three bars."""
+    return [(PAD_GREY, None, [rounded_rect(1.5, 1.5, 37, 37, 18.5)])] + [
+        (PAD_LIGHT, None, [rounded_rect(10.0, 13.6 + 4.6 * i, 20, 3.0, 1.5)])
+        for i in range(3)]
+
+
+def sheet_view():
+    """View: the sheet's round button with two overlapping panes."""
+    return [(PAD_GREY, None, [rounded_rect(1.5, 1.5, 37, 37, 18.5)]),
+            (None, (2.6, PAD_LIGHT), [rounded_rect(7.6, 10.4, 15.0, 15.0, 2.6),
+                                      rounded_rect(14.4, 14.4, 15.0, 15.0, 2.6)])]
+
+
+def sheet_pad_art(font, spec):
+    """Layers for a SHEET `pad`, authored in the 40x40 box `fit_art` scales."""
+    k = spec["k"]
+    if k == "stick":
+        return sheet_stick(font, spec)
+    if k == "plate":
+        return sheet_plate(spec["d"])
+    if k == "cross":
+        return sheet_cross(spec["mode"])
+    if k == "button":
+        return sheet_button(font, spec["who"])
+    if k == "pill":
+        return sheet_pill(font, spec["who"])
+    if k == "menu":
+        return sheet_menu()
+    if k == "view":
+        return sheet_view()
+    raise SystemExit("no sheet pad for %r" % k)
+
+
+def sheet_mouse(mode, colour=MAGENTA):
+    """The sheet's mouse, drawn in the key colour: body, its divider, the scroll stem
+    and the white wheel, plus the arrows for the directions it stands for. Authored on
+    a 60-unit box."""
+    cx, cy = 30.0, 30.0
+    layers = [(None, (2.8, colour),
+               [rounded_rect(cx - 11, cy - 15, 22, 30, 11),
+                svg_path("M%d %d V%d" % (cx, cy - 15, cy - 5))[0],
+                svg_path("M%d %d H%d" % (cx - 11, cy - 5, cx + 11))[0]]),
+              (WHITE, (2.0, colour),
+               [rounded_rect(cx - 2.4, cy - 13.0, 4.8, 5.6, 2.2)])]
+    at = {"up": (cx, cy - 28), "down": (cx, cy + 28),
+          "left": (cx - 28, cy), "right": (cx + 28, cy)}
+    for d in {"up": ("up",), "down": ("down",), "left": ("left",), "right": ("right",),
+              "updown": ("up", "down"), "leftright": ("left", "right")}.get(mode, ()):
+        x, y = at[d]
+        layers.append(strokes(ICON[d], width=3.2, colour=colour,
+                              tx=x - 20 * 0.45, ty=y - 20 * 0.45, scale=0.45))
+    return layers
+
+
+def sheet_key_art(font, spec):
+    """Layers for one SHEET `key`, authored in the 40x40 box `fit_art` scales."""
+    k = spec["k"]
+    if k == "letter":
+        return [text_layer(font, spec["t"], 20, 20, 34, 0.0, fill=MAGENTA)]
+    if k == "word":
+        return [text_layer(font, spec["t"], 20, 20, 24, 0.6, fill=MAGENTA)]
+    if k == "shift":
+        return [strokes(ICON["shift"], width=4.4, colour=MAGENTA)]
+    if k == "spacemark":
+        return [strokes(["M6 26 H34", "M6 26 V32", "M34 26 V32"], 3.4, colour=MAGENTA)]
+    if k == "mouse":
+        return sheet_mouse(spec["mode"])
+    raise SystemExit("no sheet key for %r" % k)
+
+
+def sheet_key_name(spec):
+    """The summary's name for one SHEET key."""
+    if spec["k"] in ("letter", "word"):
+        return spec["t"]
+    if spec["k"] == "spacemark":
+        return "space"
+    if spec["k"] == "mouse":
+        return "mouse" if spec["mode"] == "plain" else "mouse_" + spec["mode"]
+    return spec["k"]
+
+
+def flat_colour(layers, fill, line):
+    """Every fill becomes `fill` and every stroke colour `line`: the two-colour fallback
+    --sheet-mono measures against."""
+    return [(fill if f else None, (l[0], line) if l else None, c)
+            for f, l, c in layers]
+
 
 def badge_wide(layers, width=WIDE_BADGE_W, dx=WIDE_BADGE_DX, cy=BADGE_CY):
     """Re-author a --both badge `width` wide: letters, stroke widths, ring radii and
@@ -1256,7 +1612,8 @@ def art_key(layers):
 
 def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots=True,
           wide=False, badge_w=WIDE_BADGE_W, badge_dx=WIDE_BADGE_DX, diag=False,
-          tile=False, label_size=TILE_LABEL_SIZE):
+          tile=False, label_size=TILE_LABEL_SIZE, sheet=False, key_scale=1.0,
+          pad_scale=1.0, tile_stroke=SHEET_STROKE, mono=False):
     """Compose the movie; returns (unpadded movie, rows, notes, shared shape count,
     spans, bounds).
 
@@ -1269,6 +1626,9 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
     `tile` is the --both-tile layout: one TILE_W x TILE_H keycap with the pad
     abbreviation (`label_size`) upper-left and the key art in a `box` x `box` square in
     its bottom-right corner.
+    `sheet` is the --sheet layout: the SHEET table's tile, pad glyph and key art per
+    prompt, at `key_scale` / `pad_scale` and the tile's outline `tile_stroke`; `mono`
+    flattens the pad to one grey and the key to white, to measure what the colours cost.
     `spans` maps glyph -> (badge x0, badge x1, key x0, key x1) in canvas px, and `bounds`
     is (min x, max x, shapes) over every emitted shape.
     """
@@ -1309,8 +1669,39 @@ def build(retail, font, bindings=None, both=False, box=KEY_W, letters=True, dots
         n = int(name.rsplit("_", 1)[1])
         if n not in BUTTONS:
             raise SystemExit("no keyboard icon for %s" % name)
-        w, layers, label = keyboard_art(font, n, bindings, notes, symbols=tile)
         pad = PAD_NAME.get(n, "-")
+        if sheet:
+            spec = SHEET[n]
+            pad_art = sheet_pad_art(font, spec["pad"])
+            if mono:
+                pad_art = flat_colour(pad_art, PAD_GREY, PAD_GREY)
+            pc, pb = spec["pad"]["c"], spec["pad"]["box"]
+            pad_l, _pb = fit_art(pad_art, pb[0] * pad_scale, pb[1] * pad_scale, pc[0], pc[1])
+            placed = [place(1, shape_id(canvas_layers([sheet_tile(tile_stroke)]), K, 0.0)),
+                      place(2, shape_id(pad_l, K, 0.0))]
+            kxs, kys = [], []
+            for i, k in enumerate(spec["keys"]):
+                k_art = sheet_key_art(font, k)
+                if mono:
+                    k_art = flat_colour(k_art, WHITE, WHITE)
+                kc, kb = k["c"], k["box"]
+                ka, (kx0, ky0, kx1, ky1) = fit_art(
+                    k_art, kb[0] * key_scale, kb[1] * key_scale, kc[0], kc[1])
+                placed.append(place(3 + i, shape_id(ka, K, 0.0)))
+                kxs += [kx0 * K, kx1 * K]
+                kys += [ky0 * K, ky1 * K]
+            art[cid] = tag(39, struct.pack("<HH", cid, sprite_header[cid])
+                           + b"".join(placed) + tag(0, b""))
+            kl = "+".join(sheet_key_name(k) for k in spec["keys"]) or "-"
+            if kxs:
+                spans[n] = (SHEET_X, SHEET_X + SHEET_W, min(kxs), max(kxs))
+                rows.append((n, pad, kl, int(round(max(kxs) - min(kxs))),
+                             int(round(max(kys) - min(kys))), "sheet"))
+            else:
+                spans[n] = (SHEET_X, SHEET_X + SHEET_W, 0.0, 0.0)
+                rows.append((n, pad, kl, 0, 0, "sheet"))
+            continue
+        w, layers, label = keyboard_art(font, n, bindings, notes, symbols=tile)
         if tile:
             abbr = TILE_LABEL.get(n)
             if abbr is None:
@@ -1401,6 +1792,13 @@ def main(argv):
     ap.add_argument("--both-tile", action="store_true",
                     help="one white 54x54 tile per prompt: pad abbreviation upper-left, "
                          "key art bottom-right, all inside x 0..54, y 5..59")
+    ap.add_argument("--sheet", action="store_true",
+                    help="the player's design sheet: one white 60x60 tile inside the slot "
+                         "(x 1..61), the pad glyph in its retail colours, the bound key "
+                         "over it in magenta")
+    ap.add_argument("--sheet-mono", action="store_true",
+                    help="with --sheet: flatten to two colours (pad grey, key white) to "
+                         "measure what the sheet's colours cost")
     a = ap.parse_args(argv)
     if a.carved:
         retail = open(a.rpf, "rb").read()
@@ -1415,7 +1813,25 @@ def main(argv):
     wide = a.both_wide
     diag = a.both_diagonal
     tile = a.both_tile
-    if tile:
+    sheet = a.sheet or a.sheet_mono
+    if sheet:
+        # The ladder the player asked for: the key shrinks 28 -> 26 -> 24, then the pad
+        # 34 -> 32 -> 30, then the tile's outline thins, printing every attempt's size.
+        steps = [(1.00, 1.00, SHEET_STROKE, "key 28 pad 34 outline %g" % SHEET_STROKE),
+                 (0.93, 1.00, SHEET_STROKE, "key 26 pad 34"),
+                 (0.86, 1.00, SHEET_STROKE, "key 24 pad 34"),
+                 (0.86, 0.94, SHEET_STROKE, "key 24 pad 32"),
+                 (0.86, 0.88, SHEET_STROKE, "key 24 pad 30"),
+                 (0.86, 0.88, 1.8, "key 24 pad 30 outline 1.8")]
+        for ks, ps, ts, label in steps:
+            movie, rows, notes, nshapes, spans, bounds = build(
+                retail, font, bindings, True, sheet=True, key_scale=ks, pad_scale=ps,
+                tile_stroke=ts, mono=a.sheet_mono)
+            print("mode=sheet%s %s: %d bytes"
+                  % (" (two colours)" if a.sheet_mono else "", label, len(movie)))
+            if len(movie) <= min(SHEET_TARGET, a.size):
+                break
+    elif tile:
         steps = [(TILE_ART_BOX, TILE_LABEL_SIZE), (TILE_ART_BOX - 2, TILE_LABEL_SIZE - 1),
                  (TILE_ART_BOX - 4, TILE_LABEL_SIZE - 2)]
         for kw, ls in steps:
@@ -1471,11 +1887,16 @@ def main(argv):
         movie, rows, notes, nshapes, spans, bounds = build(retail, font, bindings, False)
     for note in notes:
         print(note)
-    if bindings is not None or a.both or wide or diag or tile:
+    if bindings is not None or a.both or wide or diag or tile or sheet:
         for n, pad, key, w, h, badge in sorted(rows):
             print("n=%d pad=%s key=%s key_art=%dx%d badge=%s" % (n, pad, key, w, h, badge))
-    if a.both or wide or diag or tile:
+    if a.both or wide or diag or tile or sheet:
         print("shared shapes: %d" % nshapes)
+    if sheet:
+        print("emitted shape bounds: x %.2f..%.2f over %d shapes (max x %.2f, ceiling 62)"
+              % (bounds[0], bounds[1], bounds[2], bounds[1]))
+        print("tile: x %g..%g, y %g..%g" % (SHEET_X, SHEET_X + SHEET_W,
+                                           SHEET_Y, SHEET_Y + SHEET_H))
     if wide or diag or tile:
         rep = min(sorted(spans), key=lambda k: (round(spans[k][0], 2), -(spans[k][3] - spans[k][2])))
         bx0, bx1, kx0, kx1 = spans[rep]
@@ -1487,6 +1908,7 @@ def main(argv):
     total = unpadded
     print("unpadded content: %d of %d%s"
           % (unpadded, a.size,
+             " (mode=sheet)" if sheet else
              " (mode=both-tile)" if tile else
              " (mode=both-diagonal)" if diag else " (mode=both-wide)" if wide else ""))
     if a.size is not None:
