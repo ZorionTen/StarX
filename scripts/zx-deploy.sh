@@ -7,7 +7,14 @@
 # launchers run this before starting.
 set -euo pipefail
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
-BUILT=${BUILT:-/mnt/d/Projects/StarX/target/release/darner.exe}
+# `main` is the larpcity tree: its binary is larp.exe (the package zx-build.sh
+# picks when apps/larp exists), so deploy that one here; the darner build is
+# only the rollback (ZX-darner-final.exe).
+if [ -f "$(dirname "$0")/../apps/larp/Cargo.toml" ]; then
+    BUILT=${BUILT:-/mnt/d/Projects/StarX/target/release/larp.exe}
+else
+    BUILT=${BUILT:-/mnt/d/Projects/StarX/target/release/darner.exe}
+fi
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 
 [ -f "$BUILT" ] || { echo "deploy: no build at $BUILT" >&2; exit 1; }

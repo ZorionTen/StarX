@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# zx-perf-mine.sh - read one or more darner "play" logs and print per-run
+# zx-perf-mine.sh - read one or more "play" logs and print per-run
 # performance medians, the way the frame-rate line and the frame-stats lines
 # report them. Read-only: nothing is written, no game is started.
 #
@@ -8,23 +8,33 @@
 #   scripts/zx-perf-mine.sh --tsv <play log> [...]      (one row a run, for
 #                                                        docs/perf-ab.tsv)
 #
+# Reads BOTH trees. larp (this tree, `main`) logs its 5 s frame line as
+# larp_gpu::host with the same shape but no `textures` group in the
+# parenthetical, and it has no 1 s "present budget" line and no "preparing per
+# frame" split - so the tables that need those (the 1 s frame times, the
+# split/cost table, the lock waits, flushes, the card meter, evictions, uploads)
+# print `-` for a larp log. Darner's tables stay for the rollback build.
+#
 # What is read, and from where (all lines are the engine's own):
 #
-#   frame ms, draws   darner_gpu::host "N fps, M ms/frame (...), D draws/frame"
+#   frame ms, draws   larp_gpu::host / darner_gpu::host
+#                     "N fps, M ms/frame (...), D draws/frame"
 #                     (one line ~5 s: wall-clock average over that window)
 #   frame ms p50/p90  darner_gpu::host "present budget: window=... intervals=...",
 #                     one line a second; frame time = elapsed_ns / intervals.
 #                     The title paces itself to 30 fps (DARNER_FRAME_INTERVAL_US),
 #                     so these are the *met* intervals, not the missed ones: use
 #                     the 5 s wall-clock line for "fps" and this for shape.
+#                     larp prints no such line: its 1 s columns are `-`.
 #   preparing split   "preparing per frame, the submitting thread: ..." - the
-#                     named fields in the order they are printed.
-#   copies/textures/  the same host frame line's parenthetical: copies (the
-#   GPU/copy-back     CPU-side refreshes), textures, the card, the copy-back.
+#                     named fields in the order they are printed. Darner only.
+#   copies/GPU/       the same host frame line's parenthetical: copies (the
+#   copy-back         CPU-side refreshes), the card, the copy-back. larp's
+#                     parenthetical has no `textures` group, so that row is `-`.
 #   flushes           "refreshes R in F flushes of TOTAL, K of them known to
 #                     copy nothing, S on several threads": R and F are per
 #                     frame, TOTAL/K/S are since the start (the cumulative
-#                     partition of flushes: copied = TOTAL-K-S).
+#                     partition of flushes: copied = TOTAL-K-S). Darner only.
 #   lock waits        "the texture queue's lock in the last 5 seconds: ... waited
 #                     for X ms ..." and the views' wait in "the pass over
 #                     textures picked by index, its rest in the last 5 seconds".
@@ -63,13 +73,23 @@ if not paths:
     sys.exit(64)
 
 TS = r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+Z)"
+# larp writes a coloured log when it has a console (ANSI SGR around the level
+# and the target); the figures are the same once the escapes are gone.
+RE_ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 RE_FRAME = re.compile(
-    TS + r"\s+INFO darner_gpu::host: ([\d.]+) fps, ([\d.]+) ms/frame \((.*?), ([\d.]+) draws/frame"
+    TS + r"\s+INFO\s+(?:darner|larp)_gpu::host:\s*([\d.]+) fps, ([\d.]+) ms/frame \((.*?), ([\d.]+) draws/frame"
 )
+# Darner's parenthetical: copies, textures, the card, the copy-back.
 RE_FRAME_BODY = re.compile(
     r"([\d.]+) preparing: copies ([\d.]+) ms ([\d.]+) MB, textures ([\d.]+) ms ([\d.]+) MB; "
     r"([\d.]+) on the GPU; ([\d.]+) copying back ([\d.]+) MB"
+)
+# larp's: the same figures without a `textures` group (and with the units
+# spelled out after each number).
+RE_FRAME_BODY_LARP = re.compile(
+    r"([\d.]+) ms preparing: copies ([\d.]+) ms ([\d.]+) MB; "
+    r"([\d.]+) ms on the GPU; ([\d.]+) ms copying back ([\d.]+) MB"
 )
 RE_UPLOADED = re.compile(r"(\d+) uploaded so far \((\d+) MB\), (\d+) waiting")
 
@@ -150,20 +170,27 @@ def mine(path):
     per_frame_upload_mb = []
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
-            if "darner_gpu::" not in line:
+            if "darner_gpu::" not in line and "larp_gpu::" not in line:
                 continue
+            line = RE_ANSI.sub("", line)
             m = RE_FRAME.search(line)
             if m:
                 r["first_ts"] = r["first_ts"] or m.group(1)
                 r["last_ts"] = m.group(1)
                 r["fps"].append(f(m.group(2))); r["ms5s"].append(f(m.group(3)))
                 r["draws"].append(f(m.group(5)))
-                b = RE_FRAME_BODY.search(m.group(4))
+                b = RE_FRAME_BODY_LARP.search(m.group(4))
                 if b:
-                    r["copies_ms"].append(f(b.group(2))); r["copies_mb"].append(f(b.group(3)))
-                    r["tex_ms"].append(f(b.group(4))); r["tex_mb"].append(f(b.group(5)))
-                    r["gpu_ms"].append(f(b.group(6)))
-                    r["back_ms"].append(f(b.group(7))); r["back_mb"].append(f(b.group(8)))
+                    r["copies_ms"].append(f(b.group(1))); r["copies_mb"].append(f(b.group(2)))
+                    r["gpu_ms"].append(f(b.group(3)))
+                    r["back_ms"].append(f(b.group(4))); r["back_mb"].append(f(b.group(5)))
+                else:
+                    b = RE_FRAME_BODY.search(m.group(4))
+                    if b:
+                        r["copies_ms"].append(f(b.group(2))); r["copies_mb"].append(f(b.group(3)))
+                        r["tex_ms"].append(f(b.group(4))); r["tex_mb"].append(f(b.group(5)))
+                        r["gpu_ms"].append(f(b.group(6)))
+                        r["back_ms"].append(f(b.group(7))); r["back_mb"].append(f(b.group(8)))
                 u = RE_UPLOADED.search(line)
                 if u:
                     up, mb = int(u.group(1)), int(u.group(2))
@@ -221,7 +248,9 @@ def mine(path):
             if m:
                 r["evict"] = (int(m.group(1)), f(m.group(2)))
                 continue
-    r["frames"] = frames
+    # larp prints no 1 s "present budget" line, so there is no frame count to
+    # difference the "uploaded so far" figures against (and no upload line).
+    r["frames"] = frames or None
     r["upl_per_frame"] = med(per_frame_uploads)
     r["upl_mb_per_frame"] = med(per_frame_upload_mb)
     return r
@@ -257,11 +286,12 @@ if TSV:
     # One line per run, for docs/perf-ab.tsv: name date median p90 draws
     # copies_ms copies_mb gpu_ms qlock_med vlock_med frames.
     for r in runs:
-        name = r["log"].replace("darner-play-", "").replace(".log", "")
+        name = r["log"].replace("darner-play-", "").replace("larp-play-", "").replace(".log", "")
         cols = [
             name, "", q(r["ms5s"]), q(r["ms5s"], 90), q(r["draws"]),
             med(r["copies_ms"]), med(r["copies_mb"]), med(r["gpu_ms"]),
-            med(r["qlock"]), med(r["vlock"]), float(r["frames"]),
+            med(r["qlock"]), med(r["vlock"]),
+            float(r["frames"]) if r["frames"] is not None else None,
         ]
         print("\t".join("-" if c is None else (f"{c:.2f}" if isinstance(c, float) else str(c)) for c in cols))
     sys.exit(0)
@@ -269,7 +299,7 @@ if TSV:
 def fmt(v, w=6, d=1, dash="-"):
     return dash.rjust(w) if v is None else f"{v:>{w}.{d}f}"
 
-names = [r["log"].replace("darner-play-", "").replace(".log", "") for r in runs]
+names = [r["log"].replace("darner-play-", "").replace("larp-play-", "").replace(".log", "") for r in runs]
 w0 = max([len(n) for n in names] + [len("texture queue ms (med/5 s)")]) + 2
 W = max(14, max(len(n) for n in names) + 2)
 
@@ -283,7 +313,7 @@ line("p90 ms/frame", [g(r, "ms5s", 90) for r in runs])
 line("p99 ms/frame", [g(r, "ms5s", 99) for r in runs])
 line("median fps", [g(r, "fps") for r in runs])
 line("median draws", [g(r, "draws", 50) for r in runs], d=0)
-line("frames (budget)", [float(r["frames"]) for r in runs], d=0)
+line("frames (budget)", [float(r["frames"]) if r["frames"] is not None else None for r in runs], d=0)
 line("ms/frame 1 s p50", [g(r, "ms1s") for r in runs])
 line("ms/frame 1 s p90", [g(r, "ms1s", 90) for r in runs])
 line("ms/frame 1 s p99", [g(r, "ms1s", 99) for r in runs])
@@ -310,11 +340,11 @@ line("  heaps' at end", [sp(r, "heaps_end") for r in runs])
 line("  after sending", [sp(r, "after") for r in runs])
 line("preparing p90", [pct([s["all"] for s in r["split"]], 90) for r in runs])
 line("  copies card p90", [pct([s["card"] for s in r["split"]], 90) for r in runs])
-line("  copies card max", [max([s["card"] for s in r["split"]] or [0.0]) for r in runs])
+line("  copies card max", [max([s["card"] for s in r["split"]]) if r["split"] else None for r in runs])
 line("  lists' steps p90", [pct([s["steps"] for s in r["split"]], 90) for r in runs])
 line("  after send p90", [pct([s["after"] for s in r["split"]], 90) for r in runs])
 line("  flights p90", [pct([s["flights"] for s in r["split"]], 90) for r in runs])
-line("  heaps end max", [max([s["heaps_end"] for s in r["split"]] or [0.0]) for r in runs])
+line("  heaps end max", [max([s["heaps_end"] for s in r["split"]]) if r["split"] else None for r in runs])
 line("copies (CPU) ms", [g(r, "copies_ms") for r in runs])
 line("copies (CPU) MB", [g(r, "copies_mb") for r in runs])
 line("textures ms", [g(r, "tex_ms") for r in runs], d=2)

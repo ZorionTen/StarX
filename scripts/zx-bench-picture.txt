@@ -1,23 +1,17 @@
-# The picture settings a code-A/B measurement runs under. The launcher cannot pin
-# these with --set: apps/darner/src/play.rs re-derives DARNER_MENU_* from this
-# file after --set, so the file decides. One rule per line:
-#   NAME=VALUE   the settings file's last NAME must be VALUE
-#   !NAME        the settings file must not name it
-# Keys the launch line already pins with --set (texture room, sharpen, waits,
-# streams, the skip list, sweep) are deliberately absent here. The settings file
-# is %LOCALAPPDATA%\darner\darner-settings.txt (the launchers set DARNER_HOME).
-DARNER_MENU_CONSOLE=series-s
-DARNER_MENU_S_RES=720
-DARNER_MENU_DLSS=quality
-DARNER_MENU_FRAMEGEN=0
-DARNER_MENU_FG_TYPE=fsr
-DARNER_MENU_FPS=30
-DARNER_FULLSCREEN=1
-DARNER_MNK=1
-DARNER_FPS_LINE=1
-# DARNER_MENU_RES is also written by the F1 menu (menu.rs): a FAIL on it means an
-# output resolution was saved in F1 - clear it there or in the file - not that the layer
-# or the gate is wrong.
-!DARNER_MENU_RES
-!DARNER_SHADER_OPT
-!DARNER_SHADER_SAVE
+# The picture a code-A/B measurement runs under.
+#
+# larp takes these from LARP_* ENVIRONMENT variables (crates/larp-game/src/
+# settings.rs: env:) and never clears the environment, so the launcher's
+# `set "LARP_...=..."` lines decide - there is no settings file and no --set
+# route in this tree. scripts/zx-arm-check.sh (4c) compares the armed launcher's
+# `set LARP_*` values with this file, one rule per line:
+#   NAME=VALUE   the launcher must set NAME to VALUE
+#   !NAME        the launcher must not set NAME
+# The six below are exactly the eval that was measured; the launch line pins
+# nothing else that changes the picture.
+LARP_RESOLUTION=1920x1080
+LARP_UPSCALER=dlss
+LARP_UPSCALER_SCALE=quality
+LARP_FRAME_RATE=30
+LARP_FRAME_GENERATION=off
+LARP_SHARPENING=0.55

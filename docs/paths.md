@@ -1,13 +1,13 @@
 # The paths, in one place
 
 Stop searching for these. `source scripts/zx-paths.sh` in a shell and use the
-variables (`$GAME`, `$HOME_D`, `$ATLAS`, …).
+variables (`$GAME`, `$LARP_HOME`, `$ATLAS`, `$LARP_EXE`, …).
 
 ## Repositories
 
 | what | path |
 |---|---|
-| engine source | `/mnt/d/Projects/StarX` (Windows `D:\Projects\StarX`), branch `main` |
+| engine source | `/mnt/d/Projects/StarX` (Windows `D:\Projects\StarX`), branch `main` — the larpcity tree; the Darner tree is the tag `darner-final` (`git switch darner-final` / `git show darner-final:<path>`) |
 | launcher source | `/mnt/d/Projects/ZeeX-Launcher` (Windows `D:\Projects\ZeeX-Launcher`) |
 | upstream clone (read-only reference) | `/tmp/opencode/dn` (Gitea `git.gtahub.st/TrustNo1/Darner`) |
 | other fork clone (read-only) | `/tmp/opencode/larp` (`github.com/gamingwithhomie/larp`) |
@@ -18,8 +18,9 @@ variables (`$GAME`, `$HOME_D`, `$ATLAS`, …).
 |---|---|
 | game folder | `/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK` |
 | the game itself | `<game>\game_scarlett_master.exe` |
-| our engine (deployed) | `<game>\ZX.exe` |
+| our engine (deployed) | `<game>\ZX.exe` (= `target\release\larp.exe`) |
 | pending/deployed build | `<game>\ZX-pending.exe`, `<game>\ZX.exe.bak` |
+| Darner build (rollback, `darner-final` tag) | `<game>\ZX-darner-final.exe` |
 | old victory build (rollback) | `<game>\ZX-victory-final.exe` |
 | launcher (portable) | `<game>\ZLauncher.exe` |
 | launcher (installer) | `<game>\ZeeX-Launcher-Setup-1.0.3.exe` |
@@ -28,21 +29,25 @@ variables (`$GAME`, `$HOME_D`, `$ATLAS`, …).
 | normal play launcher | `<game>\PLAY - keep saves.cmd` |
 | manual trial launcher | `<game>\TEST - zx.cmd` |
 
-## Our data (`DARNER_HOME`)
+## Our data (`%LOCALAPPDATA%\larp`)
+
+larp's `LARP_CACHE_DIR` / `LARP_DATA_DIR` default to `cache\` / `data\` under
+this home; the launchers set no home variable. The golden saves are still under
+`victory` (below).
 
 | what | path |
 |---|---|
-| home | `%LOCALAPPDATA%\darner` = `/mnt/c/Users/ZorionTen/AppData/Local/darner` |
-| settings file (panel + F1 share it) | `<home>\darner-settings.txt` |
-| settings backup after migration | `<home>\darner-settings.txt.before-v*` |
+| home | `%LOCALAPPDATA%\larp` = `/mnt/c/Users/ZorionTen/AppData/Local/larp` |
+| settings file (panel + F1 share it) | `<home>\data\<title id>\settings.ini` (`...\data\7952987A\settings.ini`) |
 | saves | `<home>\data\7952987A\saves` |
-| shader/pipeline cache | `<home>\cache` (pipelines in `cache\pipelines`, `host-pipelines.bin`) |
-| play logs | `<home>\logs\darner-play-*.log` |
+| per-title storage | `<home>\data\7952987A\storage` |
+| shader/pipeline/dstorage cache | `<home>\cache` (pipelines, shaders, dstorage) |
+| play logs | `<home>\logs\larp-play-*.log` (`larp-play-current.log` is the latest) |
 | crash log | `<home>\data\7952987A\crashes.log` |
-| mods (ViceHook, trainers) | `<home>\mods` |
-| launcher state | `<home>\launcher.json`, `<home>\game-dir.txt`, `<home>\gh-token.txt` |
-| DLSS/FSR files | `<home>\nvidia-sdk` |
-| NVIDIA driver cache warning | never `rm -rf` junctions in it |
+| replacement shaders the tree loads | `<home>\bin\shader-replace` |
+| DLSS/FSR files the launcher names | `%LOCALAPPDATA%\victory\nvidia-sdk` (`LARP_DLSS_PATH` = `...\victory\nvidia-sdk\Streamline\bin\x64`) |
+| the build that deploys as `ZX.exe` | `/mnt/d/Projects/StarX/target/release/larp.exe` |
+| the Darner tree's home (rollback build only) | `%LOCALAPPDATA%\darner` |
 
 ## Golden saves and old data
 
@@ -50,7 +55,7 @@ variables (`$GAME`, `$HOME_D`, `$ATLAS`, …).
 |---|---|
 | golden save tree (bench mirrors it) | `%LOCALAPPDATA%\victory\save-golden` |
 | its backup before the 2026-12-06 capture | `...\victory\save-golden.prev-20261206` |
-| old victory home (pre-rebase) | `%LOCALAPPDATA%\victory` (read-only now) |
+| the old victory home (pre-rebase) | `%LOCALAPPDATA%\victory` — still holds the golden saves, the prompt atlas and the DLSS models the launcher names |
 | bench picture (gate compares it) | `/mnt/d/Projects/StarX/scripts/zx-bench-picture.txt` |
 | reviewer stamp | `/tmp/opencode/zx/review-stamp` |
 
