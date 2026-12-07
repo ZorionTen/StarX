@@ -91,10 +91,11 @@ SETTING="${CANDIDATE[$NAME]}"
 
 # The launcher's pins, replayed as written (`set "LARP_X=v"`), quotes and
 # %LOCALAPPDATA% left for cmd to expand when the temp file runs.
+GAME_WIN=$(wslpath -w "$GAME")
 PINS=()
 # The launcher is a cmd file (CRLF): drop the CR here, the temp file gets one
 # line ending each from the sed at the end.
-while IFS= read -r line; do PINS+=("${line%$'\r'}"); done < <(grep -E '^set "?LARP_[A-Z0-9_]+=' "$LAUNCHER")
+while IFS= read -r line; do line="${line%$'\r'}"; PINS+=("${line//\%~dp0/$GAME_WIN\\}"); done < <(grep -E '^set "?LARP_[A-Z0-9_]+=' "$LAUNCHER")
 [ "${#PINS[@]}" -gt 0 ] || { echo "zx-ab: $LAUNCHER sets no LARP_* line; nothing pins the picture" >&2; exit 64; }
 
 # One name, one value: a candidate the launcher already pins is a second value,
