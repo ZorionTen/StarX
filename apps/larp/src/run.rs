@@ -648,6 +648,33 @@ impl LoaderLock {
     }
 }
 
+/// `LARP_NO_CONSOLE=1` (a launcher's start): the console window the detached
+/// start created is closed here, before any window of ours exists, so the
+/// player sees the game and not an empty black box for the whole load. A start
+/// from someone's cmd is left alone (the variable is not set there). Best
+/// effort: a process that has no console has nothing to free.
+pub fn free_console() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::FreeConsole;
+        // SAFETY: affects only this process's attachment to its console.
+        unsafe { FreeConsole() };
+    }
+}
+
+/// Whether `LARP_NO_CONSOLE` asks for the console to be freed (`1`; Darner's
+/// `DARNER_NO_CONSOLE` too, for a launcher written for it).
+pub fn console_free_requested() -> bool {
+    ["LARP_NO_CONSOLE", "DARNER_NO_CONSOLE"]
+        .iter()
+        .any(|name| console_free_said(std::env::var_os(name).as_deref()))
+}
+
+/// Whether a value of `LARP_NO_CONSOLE` turns it on.
+fn console_free_said(value: Option<&std::ffi::OsStr>) -> bool {
+    value.and_then(std::ffi::OsStr::to_str).is_some_and(|v| v.trim() == "1")
+}
+
 /// What `LARP_PROMPTS` asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PromptsAsked {
@@ -956,3 +983,20 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
     }
 }
 
+#[cfg(test)]
+mod console_tests {
+    use super::console_free_said;
+    use std::ffi::OsStr;
+
+    /// Only `1` frees the console; a start from cmd leaves it (Darner's rule).
+    #[test]
+    fn the_console_is_freed_only_when_one_asks_for_it() {
+        for on in ["1", "1 ", " 1", "1\r\n"] {
+            assert!(console_free_said(Some(OsStr::new(on))), "{on:?} frees it");
+        }
+        for off in ["0", "", " ", "true", "yes", "10"] {
+            assert!(!console_free_said(Some(OsStr::new(off))), "{off:?} leaves it");
+        }
+        assert!(!console_free_said(None), "unset");
+    }
+}
