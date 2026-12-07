@@ -23,7 +23,7 @@ variables (`$GAME`, `$LARP_HOME`, `$ATLAS`, `$LARP_EXE`, …).
 | Darner build (rollback, `darner-final` tag) | `<game>\ZX-darner-final.exe` |
 | old victory build (rollback) | `<game>\ZX-victory-final.exe` |
 | launcher (portable) | `<game>\ZLauncher.exe` |
-| launcher (installer) | `<game>\ZeeX-Launcher-Setup-1.0.3.exe` |
+| launcher (installer) | `<game>\ZeeX-Launcher-Setup-*.exe` (latest release) |
 | editable launcher layout | `<game>\layout.json` |
 | bench launcher (mirrors golden) | `<game>\ZZZ - play.cmd` |
 | normal play launcher | `<game>\PLAY - keep saves.cmd` |
@@ -94,8 +94,8 @@ this home; the launchers set no home variable. The golden saves are still under
 |---|---|
 | engine repo / releases | `ZorionTen/StarX` — `https://github.com/ZorionTen/StarX/releases` |
 | launcher repo / releases | `ZorionTen/ZeeX-Launcher` — `https://github.com/ZorionTen/ZeeX-Launcher/releases` |
-| latest engine release | `v2026.12.06.02-zeex` (`ZX.exe`) |
-| latest launcher release | `v1.0.3` (installer + portable) |
+| latest engine release | `ZX.exe` on the latest release (no version pinned here) |
+| latest launcher release | latest release (installer + portable) |
 | PortWatch stats (CNF) | `https://portwatch-vi.xyz/lab/#stats/cnf` (API `https://portwatch-vi.xyz/api/lab/stats/cnf`) |
 | upstream (read-only) | `https://git.gtahub.st/TrustNo1/Darner` |
 | other fork (read-only) | `https://github.com/gamingwithhomie/larp` |

@@ -14,8 +14,9 @@
 # used - so the Darner gate's "every switch set is in KEPT" check has no
 # meaning here and is gone. What replaces it is the opposite risk: a name the
 # launcher sets but nothing reads (a typo, or a Darner name carried over) would
-# silently pin nothing, so each LARP_* name is now checked to be read somewhere
-# in the tree.
+# silently pin nothing, so each LARP_* name is now checked to be read by a call
+# in the tree (env::var, env: Some, switch::on("NAME"), ...) - naming a switch
+# in a comment is not a reader.
 set -uo pipefail
 
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
@@ -99,16 +100,50 @@ pinned_values() {
       grep -oE '^set LARP_[A-Z0-9_]+=[^ ]*' "$1" | sed -E 's/^set //'
     } | sort
 }
+# A name being read is a call, not a mention. What counts:
+#   env::var("NAME"), env::var_os("NAME"), env: Some("NAME"),
+#   var("NAME") / var_is("NAME"), switch::on("NAME") / switch::word_in("NAME"),
+#   and the tree's small readers that take the name they read: env_* helpers
+#   (env_path, env_on, env_f32, env_flag, ...), mb("NAME", default),
+#   named("NAME"), value_on("NAME", ...).
+# On a line that is not a comment: a doc comment naming the switch
+# ("`LARP_X` asks ...") is exactly what let a carried-over Darner name pass the
+# old presence check, so it does not count. Neither does a setter
+# (set_var, Command::env) - that writes, it does not read.
+#
+# The one indirect shape in this tree is run.rs's console switch: the name is
+# an element of a string list and the file reads whatever it holds
+# (`env::var_os(name)`). A quoted element in a file that reads a variable by
+# name counts as that name's read.
+#
+# A new reader helper that takes a name must be added to the call list below,
+# or the names it reads are reported unread (a false alarm, never a pass).
+read_somewhere() {
+    local name=$1 f hits
+    local direct="(env::var(_os)?|env_[a-z0-9_]+|var|var_is|value_on|mb|named|switch::(on|word_in)|word_in)\(\"$name\"[[:space:],)]|(env: *Some)\(\"$name\"[[:space:],)]"
+    # Captured, not piped into grep -q: an early exit there is a SIGPIPE for the
+    # searcher, and pipefail would turn a found read into a failure.
+    hits=$(grep -rnE --include='*.rs' "$direct" "$REPO/apps" "$REPO/crates" 2>/dev/null |
+        grep -vE '^[^:]+:[0-9]+:[[:space:]]*//')
+    [ -n "$hits" ] && return 0
+    while IFS= read -r f; do
+        grep -qE '(^|[^[:alnum:]_])var(_os)?\(name\)' "$f" || continue
+        hits=$({ grep -nF "[\"$name\"" "$f"; grep -nF ", \"$name\"" "$f"; } |
+            grep -vE '^[0-9]+:[[:space:]]*//')
+        [ -n "$hits" ] && return 0
+    done < <(grep -rlF --include='*.rs' "\"$name\"" "$REPO/apps" "$REPO/crates" 2>/dev/null)
+    return 1
+}
 dups=$(pinned_names "$LAUNCHER" | uniq -d)
 [ -z "$dups" ] && ok "no switch pinned twice" || bad "pinned twice: $dups"
 unread=()
 while read -r name; do
-    grep -rq "$name" "$REPO/apps" "$REPO/crates" || unread+=("$name")
+    read_somewhere "$name" || unread+=("$name")
 done < <(pinned_names "$LAUNCHER")
 if [ "${#unread[@]}" -eq 0 ]; then
     ok "every switch set is read in apps/ or crates/"
 else
-    bad "no reader in apps/ or crates/ (a typo, or a Darner name left over): ${unread[*]}"
+    bad "no reader in apps/ or crates/ (a typo, or a Darner name left over; a reader is a call such as env::var(\"NAME\"), env: Some(\"NAME\") or switch::on(\"NAME\"), not a mention in a comment): ${unread[*]}"
 fi
 
 # 3. No build of ours left running - a leftover keeps the game up while a run

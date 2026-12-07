@@ -48,6 +48,12 @@
 #                     the start.
 #   card meter        "the card's time per frame by kind of list ..."
 #
+# Start the capture after the world is live. At the 30 fps cap the menu idles at
+# 30 fps too, so a frame line cannot tell the menu from the drive: a log that
+# begins at the menu mines menu frames, and its medians describe the menu. The
+# table output says this above the first table; --tsv and --json stay silent so
+# a harness can parse them.
+#
 # Medians are the median of the per-line values (one value a frame-rate line),
 # so they are the median of ~5 s windows, not of single frames. Percentiles use
 # linear interpolation between the two closest ranks (the numpy default
@@ -303,6 +309,9 @@ names = [r["log"].replace("darner-play-", "").replace("larp-play-", "").replace(
 w0 = max([len(n) for n in names] + [len("texture queue ms (med/5 s)")]) + 2
 W = max(14, max(len(n) for n in names) + 2)
 
+print()
+print("note: start the capture after the world is live - at the 30 fps cap the menu")
+print("      idles at 30 fps too, so a log that begins at the menu mines menu frames.")
 print()
 print("PER-RUN SHAPE (5 s wall-clock lines unless said)")
 print("run".ljust(w0) + "".join(n.rjust(W) for n in names))

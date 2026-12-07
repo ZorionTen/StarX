@@ -4,70 +4,73 @@
 #   scripts/zx-ab.sh <name>
 #   scripts/zx-ab.sh --list
 #
-# It starts ZX.exe in the game folder with the measurement pins every run in
-# docs/perf-2026-12-06.md was taken with, plus the one switch of <name> from
-# the table below (a single switch, so a row is attributable), waits for the
-# process to exit (the player drives one lap and quits), finds the log the run
-# wrote, mines it with scripts/zx-perf-mine.sh --tsv and appends a row to
-# docs/perf-ab.tsv.
+# This is the larpcity tree (`main`). larp has no --set route: the picture and
+# the tuning are LARP_* ENVIRONMENT variables, and the launcher that pins them
+# is `ZZZ - play.cmd`. So one run here is that launcher's own `set "LARP_..."`
+# lines, replayed verbatim, plus the one switch of <name> from the table below,
+# then the launcher's launch line:
+#
+#   ZX.exe run "<game>\game_scarlett_master.exe" --execute --console series-s
+#
+# The set lines are read from the launcher instead of copied, so an A/B run
+# cannot drift from the launcher the gate reviews. A candidate whose name the
+# launcher already sets is refused: two values for one name is not one switch.
+#
+# The starting spot is restored first (`scripts/zx-save-reset.sh restore`, the
+# same golden tree -> live saves copy the launcher mirrors), so every arm
+# begins at the captured position. The golden tree itself is only read: this
+# script records a digest of it before and after the run and says if it moved.
+#
+# Then it waits for the process to exit (the player drives one lap and quits),
+# finds the log the run wrote, mines it with scripts/zx-perf-mine.sh --tsv and
+# appends a row to docs/perf-ab.tsv.
+#
+# Start the capture after the world is live: at the 30 fps cap the menu idles
+# at 30 fps too, so a log that begins at the menu mines menu frames.
 #
 # Refuses to start if a ZX.exe is already running: a leftover holds the card
 # and skews the numbers.
 #
-# Never writes to the golden saves. The golden tree is
-# $DARNER_HOME/../victory/save-golden (scripts/zx-save-reset.sh); this script
-# only reads its mtime before and after the run and says if the run changed
-# it. It does not restore or capture anything; restore lives in
-# scripts/zx-save-reset.sh and the launcher already does it.
-#
-# Env overrides: ZX_GAME_DIR, ZX_LOGS, ZX_HOME, ZX_AB_TSV.
+# Env overrides: ZX_GAME_DIR, ZX_HOME, ZX_LOGS, ZX_AB_TSV, ZX_GOLDEN,
+# ZX_LAUNCHER.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 GAME="${ZX_GAME_DIR:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}"
-HOME_WIN="${ZX_HOME:-/mnt/c/Users/ZorionTen/AppData/Local/darner}"
+# %LOCALAPPDATA%\larp is larp's home (LARP_DATA_DIR / LARP_CACHE_DIR default
+# under it); the launchers set no home variable.
+HOME_WIN="${ZX_HOME:-/mnt/c/Users/ZorionTen/AppData/Local/larp}"
 LOGS="${ZX_LOGS:-$HOME_WIN/logs}"
 TSV="${ZX_AB_TSV:-$ROOT/docs/perf-ab.tsv}"
 GOLDEN="${ZX_GOLDEN:-/mnt/c/Users/ZorionTen/AppData/Local/victory/save-golden}"
+LAUNCHER="${ZX_LAUNCHER:-$GAME/ZZZ - play.cmd}"
+RESET="$HERE/zx-save-reset.sh"
 MINE="$HERE/zx-perf-mine.sh"
 EXE="$GAME/ZX.exe"
+TITLE="$GAME/game_scarlett_master.exe"
+RUN_CMD="$HOME_WIN/zx-ab-run.cmd"
 
-# The measurement pins: the set the 2026-12-05 play logs were taken with, as
-# the header of each log lists them. Kept identical for every candidate.
-PINS=(
-    --set DARNER_PIPELINE_WAIT_ALL=0
-    --set DARNER_PIPELINE_WORKERS=2
-    --set DARNER_HELD_FRAME_MS=20000
-    --set DARNER_TEXTURE_ROOM_PERCENT=90
-    --set DARNER_SHARPEN=0.55
-    --set DARNER_SWEEP_AHEAD=1
-    --set DARNER_FILL_TITLE=1
-    --set DARNER_COPY_BESIDE=1
-    --set DARNER_STORE_BESIDE=1
-    --set DARNER_BARRIER_STATS=1
-    --set DARNER_FPS_LINE=1
-    --set DARNER_WINDOW_KB=512
-    --set DARNER_CARD_ROOM_FOR_TARGETS_MB=1024
-    --set "DARNER_REPLACE_STREAMS=data.rpf@293433344=C:\\Users\\ZorionTen\\AppData\\Local\\victory\\input_icons_kbm.gfx"
-)
-
-# name | the one switch. Order: the expected value (docs/perf-2026-12-06.md).
-# Every entry is a setting whose README.darner.md row has a measured effect
-# and which the 2026-12-05 runs had off.
+# name | the one switch, then where this tree reads it (a real reader:
+# env::var / env::var_os / env: Some / var()). Every entry is a name that
+# exists in this tree - a Darner switch with no reader here would pin nothing.
+# The expected value is the one not already in effect, so one row is one
+# attributable change; the launcher's own set lines stay untouched.
 declare -A CANDIDATE=(
-    [due-index]="DARNER_DUE_INDEX=1"
-    [placed-fills]="DARNER_PLACED_FILLS=1"
-  [fast-publish]="DARNER_FAST_PUBLISH=1"
-    [submit-split]="DARNER_SUBMIT_SPLIT=1"
-      [late-fills]="DARNER_LATE_FILLS=1"
-    [range-lock]="DARNER_RANGE_LOCK=1"
+    [subrender-workers]="LARP_SUBRENDER_WORKERS=5"    # apps/larp/src/subrender.rs:625 - the title's own five
+    [dstorage-workers]="LARP_DSTORAGE_WORKERS=6"      # crates/larp-hle/src/modules/dstorage.rs:511
+    [preload-threads]="LARP_PRELOAD_THREADS=low"      # crates/larp-gpu/src/pipeline/make.rs:1950
+    [wait-spin]="LARP_WAIT_SPIN_US=200"               # crates/larp-hle/src/modules/waits.rs:60 - the cap
+    [pipeline-wait]="LARP_PIPELINE_WAIT_MS=4"         # crates/larp-gpu/src/pipeline/make.rs:743
+    [one-queue]="LARP_ONE_QUEUE=1"                   # crates/larp-gpu/src/queues.rs:100
+    [quad-variant-wait]="LARP_QUAD_VARIANT_WAIT=1"    # crates/larp-gpu/src/pipeline/make.rs:725 - the earlier behaviour
+    [shader-opt]="LARP_SHADER_OPT=0"                  # crates/larp-shader/src/emit/mod.rs:196 - no clean-up passes
 )
 
 if [ "${1:-}" = "--list" ] || [ -z "${1:-}" ]; then
     echo "usage: zx-ab.sh <name>"
-    echo "candidates:"
-    for k in "${!CANDIDATE[@]}"; do printf '  %-14s %s\n' "$k" "${CANDIDATE[$k]}"; done | sort
+    echo "candidates (one switch each, on top of the launcher's own set lines):"
+    for k in "${!CANDIDATE[@]}"; do printf '  %-20s %s\n' "$k" "${CANDIDATE[$k]}"; done | sort
     exit 0
 fi
 NAME="$1"
@@ -78,18 +81,41 @@ fi
 SETTING="${CANDIDATE[$NAME]}"
 
 [ -x "$EXE" ] || { echo "zx-ab: no $EXE" >&2; exit 64; }
+[ -f "$LAUNCHER" ] || { echo "zx-ab: no launcher $LAUNCHER" >&2; exit 64; }
 [ -d "$LOGS" ] || { echo "zx-ab: no log directory $LOGS" >&2; exit 64; }
 
+# The launcher's pins, replayed as written (`set "LARP_X=v"`), quotes and
+# %LOCALAPPDATA% left for cmd to expand when the temp file runs.
+PINS=()
+# The launcher is a cmd file (CRLF): drop the CR here, the temp file gets one
+# line ending each from the sed at the end.
+while IFS= read -r line; do PINS+=("${line%$'\r'}"); done < <(grep -E '^set "?LARP_[A-Z0-9_]+=' "$LAUNCHER")
+[ "${#PINS[@]}" -gt 0 ] || { echo "zx-ab: $LAUNCHER sets no LARP_* line; nothing pins the picture" >&2; exit 64; }
+
+# One name, one value: a candidate the launcher already pins is a second value,
+# not an A/B. Captured, not tested by `| grep -q`: with pipefail an early exit
+# is a SIGPIPE for the writer and would hide the match.
+already=$(printf '%s\n' "${PINS[@]}" | grep -E "^set \"?${SETTING%%=*}=" || true)
+if [ -n "$already" ]; then
+    echo "zx-ab: $LAUNCHER already sets ${SETTING%%=*}; it cannot be the one switch" >&2
+    exit 64
+fi
+
 # One trial at a time: a leftover ZX.exe holds the card.
+running=""
 if command -v tasklist.exe >/dev/null 2>&1; then
-    if tasklist.exe 2>/dev/null | grep -qiE '(^|[[:space:]])ZX\.exe[[:space:]]'; then
-        echo "zx-ab: ZX.exe is running; close it first (a leftover holds the card and skews the numbers)" >&2
-        exit 75
-    fi
+    running=$(tasklist.exe 2>/dev/null | grep -iE '(^|[[:space:]])ZX\.exe[[:space:]]' || true)
 elif pgrep -fi '(^|[/\\])ZX\.exe$' >/dev/null 2>&1; then
-    echo "zx-ab: a ZX.exe process is running; close it first" >&2
+    running="zx"
+fi
+if [ -n "$running" ]; then
+    echo "zx-ab: ZX.exe is running; close it first (a leftover holds the card and skews the numbers)" >&2
     exit 75
 fi
+
+# The starting spot: the golden tree over the live saves, read golden only.
+[ -d "$GOLDEN" ] || { echo "zx-ab: no golden saves at $GOLDEN" >&2; exit 64; }
+LARP_HOME_DIR="$HOME_WIN" VICTORY_DIR="$(dirname "$GOLDEN")" "$RESET" restore >&2
 
 # The golden tree is read, never written.
 golden_stamp() {
@@ -97,9 +123,23 @@ golden_stamp() {
 }
 GOLDEN_BEFORE="$(golden_stamp)"
 
+# The launcher's shape in a temp file: cd to the game folder, its own set
+# lines, the one candidate, the one launch line. cmd is the only way from here
+# to give a Windows process LARP_* names (WSL interop passes no variable of its
+# own), and it expands %LOCALAPPDATA% in the values the launcher wrote.
+{
+    echo '@echo off'
+    echo "rem zx-ab.sh: $NAME, one switch ($SETTING) on the launcher's pins"
+    echo "cd /d \"$(wslpath -w "$GAME")\""
+    printf '%s\n' "${PINS[@]}"
+    echo "set \"$SETTING\""
+    echo "ZX.exe run \"$(wslpath -w "$TITLE")\" --execute --console series-s"
+} | sed 's/$/\r/' > "$RUN_CMD"
+trap 'rm -f "$RUN_CMD"' EXIT
+
 START_EPOCH="$(date +%s)"
-echo "zx-ab: starting ZX.exe play with $SETTING (pins: $((${#PINS[@]} / 2)) settings)" >&2
-(cd "$GAME" && ./ZX.exe play "${PINS[@]}" --set "$SETTING")
+echo "zx-ab: starting ZX.exe with the launcher's ${#PINS[@]} set lines plus $SETTING" >&2
+(cd "$GAME" && cmd.exe /c "$(wslpath -w "$RUN_CMD")") || echo "zx-ab: ZX.exe returned nonzero; the log still decides" >&2
 echo "zx-ab: ZX.exe exited" >&2
 
 GOLDEN_AFTER="$(golden_stamp)"
@@ -107,15 +147,16 @@ if [ "$GOLDEN_BEFORE" != "$GOLDEN_AFTER" ]; then
     echo "zx-ab: WARNING: the golden save tree changed during the run ($GOLDEN)" >&2
 fi
 
-# The log of this run: the newest play log written after the launch.
+# The log of this run: the newest timestamped play log written after the
+# launch. larp-play-current.log is a copy of the latest, not a run of its own.
 LOG=""
 for _ in $(seq 1 20); do
-    CAND="$(ls -t "$LOGS"/darner-play-*.log 2>/dev/null | head -1 || true)"
+    CAND="$(ls -t "$LOGS"/larp-play-*.log 2>/dev/null | grep -v -- '-current\.log$' | head -1 || true)"
     if [ -n "$CAND" ] && [ "$(stat -c %Y "$CAND")" -ge "$START_EPOCH" ]; then LOG="$CAND"; break; fi
     sleep 1
 done
 if [ -z "$LOG" ]; then
-    echo "zx-ab: no new darner-play log under $LOGS; nothing appended" >&2
+    echo "zx-ab: no new larp-play log under $LOGS; nothing appended" >&2
     exit 66
 fi
 echo "zx-ab: mining $LOG" >&2

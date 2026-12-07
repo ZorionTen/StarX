@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
-# ZX run preflight: prove what is about to run, before it runs.
-#   scripts/zx-preflight.sh            check the deployed binary and the newest run
+# ZX run preflight, live side: what is up, what it logged, what timer is armed.
+#   scripts/zx-preflight.sh            the deployed binary, the running process,
+#                                      the newest log, the timers
 #   scripts/zx-preflight.sh kill <ms>  arm one timer that kills that run's PID only
 #
-# Every check below exists because it was missed once: a release binary for a
-# diagnostics-only switch, a switch stripped by the stale-switch sweep, a timer
-# from an older run killing a newer one.
+# The pre-run checks live in scripts/zx-arm-check.sh (one launch line, a binary
+# newer than its sources, every switch read, the picture against
+# scripts/zx-bench-picture.txt, the golden saves, the reviewer stamp) and are
+# not repeated here; nothing here gates a run. This is the other half: the
+# state of a run that is up or has just ended, and the one timer.
+#
+# Ported to the larpcity tree (`main`): larp's console, streams and picture are
+# LARP_* environment variables set by the launcher, its home and logs are under
+# %LOCALAPPDATA%\larp, and the rollback binary is ZX-darner-final.exe. Its size
+# says nothing about ZX.exe's (another tree, another image), so no size
+# comparison is made: the build a run used is the one the gate checked, and
+# `ZX-pending.exe` is the deploy's, not a second build to compare.
 set -uo pipefail
 
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
-LOGS=${LOGS:-/mnt/c/Users/ZorionTen/AppData/Local/victory/logs}
-LAUNCHER="$GAME/ZZZ - play.cmd"
+LARP_HOME=${LARP_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/larp}
+LOGS=${LOGS:-$LARP_HOME/logs}
+LAUNCHER=${LAUNCHER:-"$GAME/ZZZ - play.cmd"}
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 TASKKILL=/mnt/c/Windows/System32/taskkill.exe
 
-# Any of our binaries: the candidates (ZX-cand-*.exe) and the pre-merge build are
+# Any of our binaries: the candidates (ZX-cand-*.exe) and the rollback are
 # different image names, and a leftover one is still a leftover.
 pids() { "$TASKLIST" /FO CSV 2>/dev/null | grep -iE '"(ZX|ZX-[a-z-]+)\.exe"' | cut -d'"' -f4; }
 
@@ -33,35 +44,40 @@ kill)
 esac
 
 echo "== binary =="
-ls -la --time-style=+%H:%M "$GAME/ZX.exe" "$GAME/ZX-release.exe" 2>/dev/null | awk '{print "  ", $5, $6, $7}'
-echo "  header of the newest run says what actually ran:"
-N=$(ls -t "$LOGS" 2>/dev/null | head -1)
-[ -n "${N:-}" ] && head -1 "$LOGS/$N" | grep -oE "build=[a-z]+" | sed 's/^/    /'
-# A diagnostics build is the bigger one, and its header says so on the next run.
-a=$(stat -c%s "$GAME/ZX.exe" 2>/dev/null || echo 0)
-b=$(stat -c%s "$GAME/ZX-release.exe" 2>/dev/null || echo 0)
-[ "$b" -gt 0 ] && { [ "$a" -gt "$b" ] && echo "    deployed binary is the diagnostics build (bigger than ZX-release.exe)" \
-    || echo "    deployed binary is the release build (VICTORY_D3D12_DEBUG cannot act in it)"; }
+ls -la --time-style=+%H:%M "$GAME/ZX.exe" 2>/dev/null | awk '{print "  ", $5, $6, $7}'
+[ -f "$GAME/ZX-darner-final.exe" ] && \
+    echo "  rollback: ZX-darner-final.exe (the darner-final tag's build, another tree)"
 
-echo "== active switches in the launcher (the extras; play mode adds 57) =="
-grep -E "^set VICTORY_" "$LAUNCHER" 2>/dev/null | grep -v "SKIP_PIPELINES\|REPLACE_STREAMS" | sed 's/^/  /'
-echo "  diagnostics-only switches the launcher sets:"
-grep -E "^set VICTORY_(D3D12_DEBUG|D3D12_GBV|TIMELINE|CALL_STATS|MEMORY_TRACE|WALLS_TRACE)" "$LAUNCHER" 2>/dev/null | sed 's/^/    /'
+echo "== launcher pins ($LAUNCHER) =="
+if [ -f "$LAUNCHER" ]; then
+    n=$(grep -cE '^set "?LARP_[A-Z0-9_]+=' "$LAUNCHER")
+    echo "  $n LARP_* set lines; the values are the run's, the gate checks them:"
+    # Names only, long values elided: LARP_SKIP_PIPELINES is a page of hashes
+    # and the point here is which names reach the process, not their text.
+    grep -E '^set "?LARP_[A-Z0-9_]+=' "$LAUNCHER" |
+        sed -E 's/\r$//; s/^set "//; s/"$//; s/^set //' |
+        awk -F= '{ v = substr($0, length($1) + 2); printf "    %-28s %s\n", $1, (length(v) > 40 ? substr(v, 1, 40) "..." : v) }'
+else
+    echo "  no such launcher"
+fi
 
 echo "== running =="
 p=$(pids); if [ -z "$p" ]; then echo "  none"; else
     for x in $p; do echo "  PID $x"; done
-    W=$(ls -t "$LOGS" | head -1)
-    echo "  newest log: $W"
-    head -1 "$LOGS/$W" | tr ' ' '\n' | grep -E "^VICTORY_(D3D12_DEBUG|D3D12_GBV|READBACK_LATE|SWEEP_AHEAD|TEXTURE_MAX_DIM)=" | sed 's/^/    effective: /'
-    # The trap: a diagnostics-only switch in the launcher, a release binary.
-    if grep -qE "^set VICTORY_(D3D12_DEBUG|D3D12_GBV|TIMELINE|WALLS_TRACE)" "$LAUNCHER" 2>/dev/null; then
-        case "$(head -1 "$LOGS/$W")" in
-        *build=release*) echo "    !! diagnostics-only switch armed but build=release: it is compiled out" ;;
-        esac
-        head -1 "$LOGS/$W" | tr ' ' '\n' | grep -q "^VICTORY_D3D12_DEBUG=" ||
-            echo "    !! the switch did not reach the process: not in play.rs KEPT?"
-    fi
+fi
+
+echo "== newest log =="
+W=$(ls -t "$LOGS"/larp-play-*.log 2>/dev/null | grep -v -- '-current\.log$' | head -1)
+if [ -n "${W:-}" ]; then
+    echo "  $W"
+    echo "  written $(date -r "$W" '+%F %H:%M'), $(stat -c%s "$W") bytes"
+    # The 5 s host frame line is the run's own answer to "what was it doing": a
+    # menu idles at the 30 fps cap too, so a short log that only ever shows
+    # 30 fps may never have reached the world.
+    grep -aE '[0-9.]+ fps, [0-9.]+ ms/frame' "$W" 2>/dev/null | tail -1 |
+        sed -E 's/\x1b\[[0-9;]*m//g' | sed 's/^/  last frame line: /'
+else
+    echo "  no larp-play-*.log under $LOGS"
 fi
 
 echo "== timers =="
