@@ -15,10 +15,17 @@
 # %LOCALAPPDATA%\larp, and the rollback binary is ZX-darner-final.exe. Its size
 # says nothing about ZX.exe's (another tree, another image), so no size
 # comparison is made: the build a run used is the one the gate checked, and
-# `ZX-pending.exe` is the deploy's, not a second build to compare.
+# `zx\ZX-pending.exe` is the deploy's, not a second build to compare.
+#
+# The engine is <game>\zx\ZX.exe, not <game>\ZX.exe: the game ships msvcp140.dll
+# 14.29 and Windows resolves a DLL from the exe's own folder first, so an engine
+# in the game root dies in MSVCP140.dll+0x12f70 (0xc0000005) on the first frames;
+# from zx\ it loads System32's 14.51, the runtime the eval measured on.
 set -uo pipefail
 
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
+# The engine folder: see above.
+ZX_EXE=${ZX_EXE:-$GAME/zx/ZX.exe}
 LARP_HOME=${LARP_HOME_DIR:-/mnt/c/Users/ZorionTen/AppData/Local/larp}
 LOGS=${LOGS:-$LARP_HOME/logs}
 LAUNCHER=${LAUNCHER:-"$GAME/ZZZ - play.cmd"}
@@ -44,7 +51,7 @@ kill)
 esac
 
 echo "== binary =="
-ls -la --time-style=+%H:%M "$GAME/ZX.exe" 2>/dev/null | awk '{print "  ", $5, $6, $7}'
+ls -la --time-style=+%H:%M "$ZX_EXE" 2>/dev/null | awk '{print "  ", $5, $6, $7}'
 [ -f "$GAME/ZX-darner-final.exe" ] && \
     echo "  rollback: ZX-darner-final.exe (the darner-final tag's build, another tree)"
 

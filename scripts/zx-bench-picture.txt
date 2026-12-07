@@ -8,7 +8,9 @@
 #   NAME=VALUE   the launcher must set NAME to VALUE
 #   !NAME        the launcher must not set NAME
 # The six below are exactly the eval that was measured; the launch line pins
-# nothing else that changes the picture.
+# nothing else that changes the picture. (LARP_SHADER_REPLACE is pinned too, but
+# it names where the replacements' folder is - a path, not a picture setting: the
+# engine sits in zx\ and the folder stays in the game root.)
 LARP_RESOLUTION=1920x1080
 LARP_UPSCALER=dlss
 LARP_UPSCALER_SCALE=quality

@@ -13,10 +13,17 @@ ROLLBACK_TAG=darner-final
 
 GAME=/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK
 GAME_EXE="$GAME/game_scarlett_master.exe"
-ZX="$GAME/ZX.exe"
+# The engine lives in its own folder inside the game, not in the game root: the
+# game ships msvcp140.dll 14.29, Windows loads a DLL from the exe's own folder
+# first, and larp under 14.29 dies in MSVCP140.dll+0x12f70 (0xc0000005) on the
+# first frames. From zx\ it loads System32's 14.51 - the runtime the eval ran on.
+# The cwd stays the game folder (the title path is passed; data.rpf is found
+# from it).
+ENGINE_DIR="$GAME/zx"
+ZX="$ENGINE_DIR/ZX.exe"
 ZX_DARNER="$GAME/ZX-darner-final.exe"
-ZX_PENDING="$GAME/ZX-pending.exe"
-ZX_BAK="$GAME/ZX.exe.bak"
+ZX_PENDING="$ENGINE_DIR/ZX-pending.exe"
+ZX_BAK="$ENGINE_DIR/ZX.exe.bak"
 ZX_VICTORY="$GAME/ZX-victory-final.exe"
 ZLAUNCHER="$GAME/ZLauncher.exe"
 LAYOUT="$GAME/layout.json"
@@ -56,7 +63,7 @@ BENCH_PICTURE="$REPO/scripts/zx-bench-picture.txt"
 STAMP=/tmp/opencode/zx/review-stamp
 
 export REPO REPO_WIN LAUNCHER_REPO UPSTREAM ROLLBACK_TAG \
-       GAME GAME_EXE ZX ZX_DARNER ZX_PENDING ZX_BAK ZX_VICTORY ZLAUNCHER LAYOUT BENCH PLAY TRIAL \
+       GAME GAME_EXE ENGINE_DIR ZX ZX_DARNER ZX_PENDING ZX_BAK ZX_VICTORY ZLAUNCHER LAYOUT BENCH PLAY TRIAL \
        LARP_EXE LOCALAPPDATA LARP_HOME SETTINGS SAVES CACHE LOGS CRASHES \
        VICTORY GOLDEN GOLDEN_PREV ATLAS BINDINGS \
        PROMPT_TOOL PROMPT_FONT PROMPT_SHEET PROMPT_OUT PREVIEW BENCH_PICTURE STAMP

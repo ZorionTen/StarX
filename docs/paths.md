@@ -18,8 +18,8 @@ variables (`$GAME`, `$LARP_HOME`, `$ATLAS`, `$LARP_EXE`, …).
 |---|---|
 | game folder | `/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK` |
 | the game itself | `<game>\game_scarlett_master.exe` |
-| our engine (deployed) | `<game>\ZX.exe` (= `target\release\larp.exe`) |
-| pending/deployed build | `<game>\ZX-pending.exe`, `<game>\ZX.exe.bak` |
+| our engine (deployed) | `<game>\zx\ZX.exe` (= `target\release\larp.exe`) — in its own folder because the game's `msvcp140.dll` is 14.29 and kills any exe loaded beside it (see below) |
+| pending/deployed build | `<game>\zx\ZX-pending.exe`, `<game>\zx\ZX.exe.bak` |
 | Darner build (rollback, `darner-final` tag) | `<game>\ZX-darner-final.exe` |
 | old victory build (rollback) | `<game>\ZX-victory-final.exe` |
 | launcher (portable) | `<game>\ZLauncher.exe` |
@@ -28,6 +28,15 @@ variables (`$GAME`, `$LARP_HOME`, `$ATLAS`, `$LARP_EXE`, …).
 | bench launcher (mirrors golden) | `<game>\ZZZ - play.cmd` |
 | normal play launcher | `<game>\PLAY - keep saves.cmd` |
 | manual trial launcher | `<game>\TEST - zx.cmd` |
+
+**Why the engine sits in `<game>\zx\`:** the game ships `msvcp140.dll` 14.29 and
+Windows resolves a DLL from the exe's own folder before System32, so an engine in
+the game root loads 14.29 and crashes at `MSVCP140.dll+0x12f70` (`0xc0000005`) in
+larp's D3D12MA on the first frames. From `zx\` there is no `msvcp140.dll` beside
+it, so System32's 14.51 — the runtime the eval ran on — is used. Never copy an
+MSVC runtime into the game folder; keep the engine in `zx\`. The working
+directory stays the game folder (the launchers `cd /d "%~dp0"`, pass the title
+path, and `data.rpf` is found from it).
 
 ## Our data (`%LOCALAPPDATA%\larp`)
 
@@ -46,7 +55,7 @@ this home; the launchers set no home variable. The golden saves are still under
 | crash log | `<home>\data\7952987A\crashes.log` |
 | replacement shaders the tree loads | `<home>\bin\shader-replace` |
 | DLSS/FSR files the launcher names | `%LOCALAPPDATA%\victory\nvidia-sdk` (`LARP_DLSS_PATH` = `...\victory\nvidia-sdk\Streamline\bin\x64`) |
-| the build that deploys as `ZX.exe` | `/mnt/d/Projects/StarX/target/release/larp.exe` |
+| the build that deploys as `zx\ZX.exe` | `/mnt/d/Projects/StarX/target/release/larp.exe` |
 | the Darner tree's home (rollback build only) | `%LOCALAPPDATA%\darner` |
 
 ## Golden saves and old data
@@ -78,7 +87,7 @@ this home; the launchers set no home variable. The golden saves are still under
 | what | path |
 |---|---|
 | build (halves jobs while a run is up) | `/mnt/d/Projects/StarX/scripts/zx-build.sh` |
-| deploy (stages `ZX-pending.exe` if running) | `/mnt/d/Projects/StarX/scripts/zx-deploy.sh` |
+| deploy (stages `zx\ZX-pending.exe` if running) | `/mnt/d/Projects/StarX/scripts/zx-deploy.sh` |
 | pre-run gate + reviewer stamp | `/mnt/d/Projects/StarX/scripts/zx-arm-check.sh` (`stamp`) |
 | frame-phase table from a log | `/mnt/d/Projects/StarX/scripts/zx-phases.sh` |
 | log miner (all metrics) | `/mnt/d/Projects/StarX/scripts/zx-perf-mine.sh` |

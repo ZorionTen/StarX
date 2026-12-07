@@ -22,6 +22,13 @@ set -uo pipefail
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
 REPO=${REPO:-/mnt/d/Projects/StarX}
 LAUNCHER=${LAUNCHER:-"$GAME/ZZZ - play.cmd"}
+# The engine lives in <game>\zx\, NOT beside the title. The game ships
+# msvcp140.dll 14.29 and Windows resolves a DLL from the exe's own folder first,
+# so an engine in the game root loads 14.29 and dies in MSVCP140.dll+0x12f70
+# (0xc0000005) on the first frames; from zx\ it gets System32's 14.51 (the
+# runtime the eval ran on). The cwd is still the game folder - the title path is
+# passed and data.rpf is found from it.
+ENGINE=${ENGINE:-$GAME/zx/ZX.exe}
 # The golden save tree stays where it was captured (under victory); the larp
 # build keeps its live data (saves, settings, logs) under %LOCALAPPDATA%\larp,
 # which LARP_DATA_DIR defaults to. The launchers set no home variable.
@@ -50,18 +57,29 @@ echo "== launcher: $LAUNCHER"
 [ -f "$LAUNCHER" ] || { echo "  FAIL missing"; exit 1; }
 
 # 1. Exactly one launch line, and it names a binary that exists.
-# A launch line starts with an image name; `taskkill /IM ZX.exe` names one too
-# but is a command, so the patterns are anchored to the leading token.
-mapfile -t launches < <(grep -nE '^[A-Za-z][A-Za-z0-9._-]*\.exe( .*)?$' "$LAUNCHER")
+# A launch line starts with an image name - bare (`ZX.exe run ...`) or quoted
+# with its folder (`"%~dp0zx\ZX.exe" run ...`, the form the launchers use since
+# the engine moved into zx\) - and that binary is <game>\zx\ZX.exe.
+# `taskkill /IM ZX.exe` names one too but is a command with a leading switch, so
+# the patterns are anchored to the leading token.
+mapfile -t launches < <(grep -nE '^("([^"]*\.exe)"|[A-Za-z][A-Za-z0-9._-]*\.exe)( .*)?$' "$LAUNCHER")
 if [ "${#launches[@]}" -eq 1 ]; then
     ok "one launch line: ${launches[0]#*:}"
 else
     bad "${#launches[@]} launch lines (a leftover one runs a second build afterwards):"
     printf '       %s\n' "${launches[@]}"
 fi
-exe=$(printf '%s\n' "${launches[0]:-}" | sed 's/^[0-9]*://; s/ .*//')
-if [ -n "$exe" ] && [ -f "$GAME/$exe" ]; then
-    ok "binary $exe: $(stat -c%s "$GAME/$exe") bytes, $(stat -c%y "$GAME/$exe" | cut -c1-16)"
+# The image the line starts with, as a path under the game folder: strip the
+# leading token, its quotes, the launcher's `%~dp0`, and the backslashes cmd
+# path uses.
+exe=${launches[0]:-}
+exe=${exe#*:}; exe=${exe%% *}; exe=${exe%\"}; exe=${exe#\"}
+exe=${exe#"%~dp0"}; exe=${exe//\\//}
+case "$exe" in /*) ;; *) exe="$GAME/$exe";; esac
+if [ -n "$exe" ] && [ -f "$exe" ] && [ "$exe" = "$ENGINE" ]; then
+    ok "binary ${exe#"$GAME"/}: $(stat -c%s "$exe") bytes, $(stat -c%y "$exe" | cut -c1-16)"
+elif [ -n "$exe" ] && [ -f "$exe" ]; then
+    bad "the launch line runs ${exe#"$GAME"/}, not the engine the gate checks (${ENGINE#"$GAME"/})"
 else
     bad "binary '${exe:-none}' is not in the game folder"
 fi
@@ -72,7 +90,7 @@ fi
 # force a rebuild.
 newest_src=$(find "$REPO/apps" "$REPO/crates" -name '*.rs' \
     -not -path '*/examples/*' -not -path '*/tests/*' -not -path '*/benches/*' \
-    -newer "$GAME/$exe" -print -quit 2>/dev/null)
+    -newer "$ENGINE" -print -quit 2>/dev/null)
 if [ -z "$newest_src" ]; then
     ok "binary is newer than every source file"
 else

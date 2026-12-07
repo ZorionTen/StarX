@@ -10,7 +10,12 @@
 # lines, replayed verbatim, plus the one switch of <name> from the table below,
 # then the launcher's launch line:
 #
-#   ZX.exe run "<game>\game_scarlett_master.exe" --execute --console series-s
+#   "%~dp0zx\ZX.exe" run "<game>\game_scarlett_master.exe" --execute --console series-s
+#
+# The engine is <game>\zx\ZX.exe, not <game>\ZX.exe: the game ships msvcp140.dll
+# 14.29 and Windows resolves a DLL from the exe's own folder first, so an engine
+# in the game root dies in MSVCP140.dll+0x12f70 (0xc0000005) on the first frames;
+# from zx\ it loads System32's 14.51, the runtime the eval measured on.
 #
 # The set lines are read from the launcher instead of copied, so an A/B run
 # cannot drift from the launcher the gate reviews. A candidate whose name the
@@ -47,7 +52,7 @@ GOLDEN="${ZX_GOLDEN:-/mnt/c/Users/ZorionTen/AppData/Local/victory/save-golden}"
 LAUNCHER="${ZX_LAUNCHER:-$GAME/ZZZ - play.cmd}"
 RESET="$HERE/zx-save-reset.sh"
 MINE="$HERE/zx-perf-mine.sh"
-EXE="$GAME/ZX.exe"
+EXE="$GAME/zx/ZX.exe"
 TITLE="$GAME/game_scarlett_master.exe"
 RUN_CMD="$HOME_WIN/zx-ab-run.cmd"
 
@@ -133,7 +138,7 @@ GOLDEN_BEFORE="$(golden_stamp)"
     echo "cd /d \"$(wslpath -w "$GAME")\""
     printf '%s\n' "${PINS[@]}"
     echo "set \"$SETTING\""
-    echo "ZX.exe run \"$(wslpath -w "$TITLE")\" --execute --console series-s"
+    echo "\"$(wslpath -w "$EXE")\" run \"$(wslpath -w "$TITLE")\" --execute --console series-s"
 } | sed 's/$/\r/' > "$RUN_CMD"
 trap 'rm -f "$RUN_CMD"' EXIT
 
