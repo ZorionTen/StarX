@@ -156,7 +156,7 @@ pub fn run(
                 larp_game::prompts::Style::PlayStation => "PlayStation symbols",
                 larp_game::prompts::Style::KeyCaps => "Keyboard key caps",
             };
-            
+
             if style == larp_game::prompts::Style::KeyCaps
                 && larp_hle::modules::gameinput::mouse::mnk_enabled()
             {
@@ -164,8 +164,33 @@ pub fn run(
                     larp_hle::modules::gameinput::mouse::bound_keys(),
                 );
             }
-            
-            if let Some(b) = build {
+
+            // The launcher can serve its own icon movie in place of the title's
+            // (`LARP_REPLACE_STREAMS`): an atlas that carries a pad badge and the
+            // bound key on one tile, both devices in one picture. Redrawing it with
+            // the stand-in pad's keys would put a second set over it. Any file
+            // served for that stream counts, not only the launcher's.
+            let key_caps = style == larp_game::prompts::Style::KeyCaps;
+            let replaced = key_caps && build.is_some_and(|b| atlas_replaces(b));
+            if replaced {
+                println!("prompts        both devices: the replacement atlas carries them");
+            } else if let Some(b) = build {
+                if key_caps {
+                    // A replacement for the icon movie's archive at any other
+                    // offset is not the icon movie: either this build's
+                    // `prompt_icons_stream` is wrong or the entry is, and the key
+                    // caps are drawn over whatever the user served (or nothing).
+                    let (archive, offset) = b.prompt_icons_stream;
+                    let elsewhere = larp_hle::modules::dstorage::replaced_offsets(archive);
+                    if !elsewhere.is_empty() {
+                        let offsets = elsewhere.iter().map(u64::to_string).collect::<Vec<_>>().join(", ");
+                        eprintln!(
+                            "prompts        warning: LARP_REPLACE_STREAMS replaces offset(s) {offsets} of \
+                             {archive}, not the icon movie's {offset}: the replacement atlas will not be \
+                             used for prompts; the key caps are drawn instead"
+                        );
+                    }
+                }
                 match unsafe { larp_game::prompts::hook::install(&image, b.key_prompts, style) } {
                     Ok(()) => println!("prompts        {label}: hook placed"),
                     Err(refused) => println!("prompts        {label}: {refused}"),
@@ -656,6 +681,15 @@ fn prompts_asked(value: Option<&std::ffi::OsStr>) -> PromptsAsked {
     }
 }
 
+/// Whether the user serves a file in place of the title's own icon movie
+/// (`LARP_REPLACE_STREAMS`): an atlas that carries a pad badge and the bound
+/// key on one tile, both devices in one picture. The key caps are not drawn
+/// over it; any file served for that stream counts, whatever it holds.
+fn atlas_replaces(build: &larp_game::KnownBuild) -> bool {
+    let (archive, offset) = build.prompt_icons_stream;
+    larp_hle::modules::dstorage::replaces(archive, offset)
+}
+
 /// The prompt style `LARP_PROMPTS=auto` picks, once at start: key caps when
 /// mouse & keyboard is asked for (`LARP_CONTROLS=mnk`) or no controller is
 /// connected, PlayStation symbols for a DualSense/DS4, else the stock Xbox
@@ -921,3 +955,4 @@ fn quiet_title_watchdog(base: usize, hash: &blake3::Hash) {
         eprintln!("LARP_TITLE_WATCHDOG=0: the title's watchdog could not be told to quit: {error}");
     }
 }
+
