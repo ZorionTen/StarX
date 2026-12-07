@@ -156,7 +156,7 @@ fn should_bypass_auto_center() -> bool {
 fn parse_delay(value: Option<&str>) -> u32 {
     value
         .and_then(|v| v.trim().parse::<u32>().ok())
-        .unwrap_or(2_000)
+        .unwrap_or(1_500)
         .min(10_000)
 }
 

@@ -88,3 +88,4 @@ Thumbs.db
 /imgui.ini
 __pycache__/
 *.pyc
+bin/

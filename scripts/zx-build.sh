@@ -7,10 +7,12 @@
 set -euo pipefail
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 running=$("$TASKLIST" /FO CSV 2>/dev/null | grep -icE '"(ZX|ZX-[a-z0-9-]+)\.exe"' || true)
+pkg=darner
+[ -f "$(dirname "$0")/../apps/larp/Cargo.toml" ] && pkg=larp
 jobs=""
 if [ "${running:-0}" -gt 0 ]; then
     half=$(( $(nproc) / 2 )); [ "$half" -lt 1 ] && half=1; jobs="-j $half"
     echo "zx-build: $running ZX process(es) running - building with $jobs so the game keeps its cores" >&2
 fi
 exec /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command \
-    "Set-Location D:\Projects\StarX; \$env:PATH = \$env:USERPROFILE + '\.cargo\bin;' + \$env:PATH; cargo build --release -p darner $jobs"
+    "Set-Location D:\Projects\StarX; \$env:PATH = \$env:USERPROFILE + '\.cargo\bin;' + \$env:PATH; cargo build --release -p $pkg $jobs"
