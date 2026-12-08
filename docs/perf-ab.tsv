@@ -1,1 +1,2 @@
 name	date	median_ms	p90_ms	draws	copies_ms	copies_mb	gpu_ms	queue_lock_ms	views_lock_ms	frames
+baseline-720p	2026-12-08	59.4	65.0	6995	0.1	0.3	1.3	-	-	86

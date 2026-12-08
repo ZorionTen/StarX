@@ -133,17 +133,18 @@ GOLDEN_BEFORE="$(golden_stamp)"
 # lines, the one candidate, the one launch line. cmd is the only way from here
 # to give a Windows process LARP_* names (WSL interop passes no variable of its
 # own), and it expands %LOCALAPPDATA% in the values the launcher wrote.
+START_EPOCH="$(date +%s)"
+LOG_WIN="$HOME_WIN\\logs\\larp-play-ab-$START_EPOCH.log"
 {
     echo '@echo off'
     echo "rem zx-ab.sh: $NAME, one switch ($SETTING) on the launcher's pins"
     echo "cd /d \"$(wslpath -w "$GAME")\""
     printf '%s\n' "${PINS[@]}"
     echo "set \"$SETTING\""
-    echo "\"$(wslpath -w "$EXE")\" run \"$(wslpath -w "$TITLE")\" --execute --console series-s"
+    echo "\"$(wslpath -w "$EXE")\" run \"$(wslpath -w "$TITLE")\" --execute --console series-s > \"$LOG_WIN\" 2>&1"
 } | sed 's/$/\r/' > "$RUN_CMD"
 trap 'rm -f "$RUN_CMD"' EXIT
 
-START_EPOCH="$(date +%s)"
 echo "zx-ab: starting ZX.exe with the launcher's ${#PINS[@]} set lines plus $SETTING" >&2
 (cd "$GAME" && cmd.exe /c "$(wslpath -w "$RUN_CMD")") || echo "zx-ab: ZX.exe returned nonzero; the log still decides" >&2
 echo "zx-ab: ZX.exe exited" >&2
@@ -155,13 +156,12 @@ fi
 
 # The log of this run: the newest timestamped play log written after the
 # launch. larp-play-current.log is a copy of the latest, not a run of its own.
-LOG=""
+LOG="$LOGS/larp-play-ab-$START_EPOCH.log"
 for _ in $(seq 1 20); do
-    CAND="$(ls -t "$LOGS"/larp-play-*.log 2>/dev/null | grep -v -- '-current\.log$' | head -1 || true)"
-    if [ -n "$CAND" ] && [ "$(stat -c %Y "$CAND")" -ge "$START_EPOCH" ]; then LOG="$CAND"; break; fi
+    [ -f "$LOG" ] && break
     sleep 1
 done
-if [ -z "$LOG" ]; then
+if [ ! -f "$LOG" ]; then
     echo "zx-ab: no new larp-play log under $LOGS; nothing appended" >&2
     exit 66
 fi
