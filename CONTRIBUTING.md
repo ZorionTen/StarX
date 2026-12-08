@@ -1,45 +1,28 @@
-# Contributing
+# Contributing to larp
 
-Thank you for helping. One person reviews every pull request, so the most useful
-thing you can do is make yours quick to check. Often, that means testing someone
-else's pull request instead of opening another.
+Thank you for helping improve `larp`! Because this project moves fast across Windows NVIDIA, Windows AMD, and Linux/Proton, please follow these guidelines so maintainers can review and merge your work quickly and safely.
 
-**Using a coding agent?** It must follow [AGENTS.md](AGENTS.md). You're
-responsible for what it posts: read the change and the description before they
-go up.
+## Pull Request Rules
+1. **Keep PRs small and focused.** One PR = one bug fix, optimization, or feature. Large multi-feature PRs are hard to bisect and will be asked to split.
+2. **Never break Windows NVIDIA Stable (`main`).** Any AMD-only or Linux/Wine-only workaround must be cleanly vendor-gated (`is_amd()`, `on_wine()`) or target `amd-test` / `linux-test`.
+3. **State cache impact honestly.** Any change to `crates/larp-shader/` or `shaders/` invalidates users' compiled shader/pipeline caches — note `NONE`, `PARTIAL`, or `FULL` in the PR template.
+4. **Add tests and report real hardware honestly.** Always run:
+   ```pwsh
+   cargo test --workspace
+   cargo check --workspace --features diagnostics
+   cargo build --release -p larp
+   ```
+   Clearly state whether a change was tested in-game (and on which GPU/driver/OS) or unit-tested only.
+5. **Respect `blobs.rs` scoping (PR #376).** Native Windows PSO blobs must stay scoped by adapter, driver version, and PIX mode (`legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass).
+6. **Pure LF on Linux scripts.** All files under `linux/` must use LF line endings and pass `bash -n`.
+7. **Zero copyrighted or binary files.** Never commit `.exe`, `.dll`, `.pdb`, game files, dumps, keys, or piracy/repack links. All contributions are licensed under **GPL-3.0-or-later**.
 
-## Never post
+## Becoming a Triage or Subsystem Maintainer
+Active contributors with a track record of clean, well-tested PRs or accurate log triage may be invited to:
+1. **Triage role:** label issues, request missing `zip-logs`, close verified duplicates.
+2. **Subsystem Reviewer / Maintainer:** review PRs in your area of expertise (GPU/D3D12, Shaders, AMD, Linux/Proton, Audio, Input). All merges to `main`, `amd-test`, and `linux-test` require green CI and PR review; release tags (`v*`) remain repository-admin only.
 
-- **Anything from the game:** no files, code, shader dumps or disassembly
-  ([docs/asset-policy.md](docs/asset-policy.md)). Screenshots must not be
-  committed, but you can attach them to an issue.
-- **Where to get the game:** don't ask for or share links or sources.
-- **Private information:** check logs for your Windows user name and PC name.
-
-## Reporting a problem
-
-1. Check [docs/troubleshooting.md](docs/troubleshooting.md), then try the latest release.
-2. Search the open and closed issues. If yours is open, add your logs and
-   hardware there instead of opening another.
-3. Otherwise, open one issue per problem, with both logs (see the top of the
-   [README](README.md)), your GPU, Windows version and release.
-
-Ask questions in [Discussions](https://github.com/trustno1-coder/VIctory-NVIDIA/discussions).
-
-## Sending a pull request
-
-1. Search the open pull requests for the same problem and the same files. If one
-   already covers it, **test that one and post your results there**.
-2. Comment `/claim` on the issue, if there is one, or open a draft pull request
-   early. A claim only tells others you're working on it; it doesn't reserve the issue.
-3. Make one change per pull request, on a branch from the latest `main`.
-4. Fill in the template. If it fixes an issue, write `Fixes #123`. Start the title
-   with tags such as `[pr-fix][memory]`, which a bot turns into
-   [labels](https://github.com/trustno1-coder/VIctory-NVIDIA/labels).
-5. Say what you tested and what you didn't. For speed claims, give before and
-   after numbers from the same scene, settings and hardware.
-6. Before opening another, update or close any of yours that conflict with `main`,
-   and close any that are no longer needed.
-
-**A green tick may come only from the label bot.** The build and tests passed only
-if the `check` job of the `CI` workflow did.
+### Maintainer Triage Queues
+- **New issues to triage:** `is:issue is:open label:triage`
+- **Safe zero-recompile PRs to review first:** `is:pr is:open label:cache:none -label:size:XL`
+- **Verified & ready for final merge:** `is:pr is:open label:reviewed-ready`

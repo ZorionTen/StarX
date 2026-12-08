@@ -67,8 +67,6 @@ pub(crate) fn all_with(title_memory: bool) -> Vec<HleModule> {
         xmem::module(),
         xsystem::module(),
     ];
-    // The stream replacement table's boot log: was `LARP_REPLACE_STREAMS` seen?
-    dstorage::init_replacements();
     if title_memory {
         all.push(xmem::release_module());
     }
