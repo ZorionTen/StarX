@@ -134,7 +134,7 @@ GOLDEN_BEFORE="$(golden_stamp)"
 # to give a Windows process LARP_* names (WSL interop passes no variable of its
 # own), and it expands %LOCALAPPDATA% in the values the launcher wrote.
 START_EPOCH="$(date +%s)"
-LOG_WIN="$HOME_WIN\\logs\\larp-play-ab-$START_EPOCH.log"
+LOG_WIN="$(wslpath -w "$LOGS")\\larp-play-ab-$START_EPOCH.log"
 {
     echo '@echo off'
     echo "rem zx-ab.sh: $NAME, one switch ($SETTING) on the launcher's pins"
