@@ -19,7 +19,7 @@
 //!   auto-center update is hooked; while the player is in a vehicle the
 //!   camera is held where the player left it, its springs at rest. In `auto`
 //!   (`vehicle_auto_center = auto`) the camera is held from the last mouse
-//!   motion for `LARP_AUTO_CENTER_DELAY_MS` (2 s by default, `0` = the
+//!   motion for `LARP_AUTO_CENTER_DELAY_MS` (1.5 s by default, `0` = the
 //!   title's own centring) and then follows the title's centring again.
 //!
 //! Ported (reduced) from Darner (`crates/darner-hle/src/mousehook.rs`,
@@ -62,7 +62,7 @@ const CAM_DIR_RENDER_STATE_OFF: u64 = 0x258;
 const CAM_DIR_PAUSED_OFF: u64 = 0x25e;
 /// In `auto` mode, hold the vehicle camera free for this long after mouse
 /// motion, then let the title smoothly auto-center behind the vehicle:
-/// `LARP_AUTO_CENTER_DELAY_MS`, 2 s by default (ported from Darner's
+/// `LARP_AUTO_CENTER_DELAY_MS`, 1.5 s by default (ported from Darner's
 /// `DARNER_AUTO_CENTER_DELAY_MS`). `0` keeps the title's own centring: `auto`
 /// then behaves as `on` does.
 static AUTO_CENTER_IDLE_DELAY_MS: LazyLock<u32> = LazyLock::new(env_auto_center_delay_ms);
