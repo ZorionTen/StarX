@@ -65,7 +65,11 @@ declare -A CANDIDATE=(
     # BUILT = 5 and `asked()` returns None for 5 (keep the title's own count), so the
     # only real values are 6..=(BUILT + added).min(8): 8 asks for the ceiling.
     [subrender-workers]="LARP_SUBRENDER_WORKERS=8"    # apps/larp/src/subrender.rs:649 - recording threads
-    [dstorage-workers]="LARP_DSTORAGE_WORKERS=6"      # crates/larp-hle/src/modules/dstorage.rs:511
+    [dstorage-workers]="LARP_DSTORAGE_WORKERS=6"      # crates/larp-hle/src/modules/dstorage.rs:478 - default is 12 here
+    # A placebo row: this box's default pipeline-worker count is 12, so pinning it
+    # changes nothing. Run it between candidates to measure how much of a result is
+    # the machine drifting (heat, background) rather than the switch.
+    [control]="LARP_PRELOAD_THREADS=12"
     [preload-threads]="LARP_PRELOAD_THREADS=low"      # crates/larp-gpu/src/pipeline/make.rs:1950
     [wait-spin]="LARP_WAIT_SPIN_US=200"               # crates/larp-hle/src/modules/waits.rs:60 - the cap
     [pipeline-wait]="LARP_PIPELINE_WAIT_MS=4"         # crates/larp-gpu/src/pipeline/make.rs:743
