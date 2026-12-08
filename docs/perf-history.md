@@ -35,13 +35,19 @@ Run the fixed route, then:
 
 ```sh
 source scripts/zx-paths.sh
-scripts/zx-perf-log.sh "$(ls -t $LOGS/larp-play-*.log | head -1)" "what changed"
+scripts/zx-perf-log.py "$(ls -t $LOGS/larp-play-*.log | head -1)" \
+  --build "larp promoted" --label shipped \
+  --config "S/1080p/quality/30/fg0 (720p scene)" --note "shipped paths, fullscreen" \
+  [--change "what changed" --effect "what it bought"]
 ```
 
-It writes one row above the marker and prints it. Keep the `config` description
-exact; a row without its config cannot be compared to anything.
+It writes the row above the marker in this file, the same row into the site's
+`docs/perf-data.json` (in the launcher repo, `$ZEEX_LAUNCHER_REPO` or the sibling
+`ZeeX-Launcher`), and prints both. Keep the `config` description exact; a row
+without its config cannot be compared to anything. One run writes both files —
+a row in one and not the other is a bug.
 
-<!-- rows added by scripts/zx-perf-log.sh go above this line -->
+<!-- rows added by scripts/zx-perf-log.py go above this line -->
 
 ## JSON mirror
 
