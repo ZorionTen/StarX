@@ -187,9 +187,9 @@ def mine(path):
                 r["draws"].append(f(m.group(5)))
                 b = RE_FRAME_BODY_LARP.search(m.group(4))
                 if b:
-                    r["copies_ms"].append(f(b.group(1))); r["copies_mb"].append(f(b.group(2)))
-                    r["gpu_ms"].append(f(b.group(3)))
-                    r["back_ms"].append(f(b.group(4))); r["back_mb"].append(f(b.group(5)))
+                    r["copies_ms"].append(f(b.group(2))); r["copies_mb"].append(f(b.group(3)))
+                    r["gpu_ms"].append(f(b.group(4)))
+                    r["back_ms"].append(f(b.group(5))); r["back_mb"].append(f(b.group(6)))
                 else:
                     b = RE_FRAME_BODY.search(m.group(4))
                     if b:
@@ -264,6 +264,17 @@ def mine(path):
 def g(d, k, p=50):
     return pct(d[k], p)
 
+def play(r, k, p=50):
+    """The same percentile over gameplay windows only (draws >= 1000).
+
+    A run log now covers the whole process: the load screen and the menu idle at
+    the 30 fps cap, so a median over every 5 s line is a median over two
+    populations. Loading windows are not the thing being compared."""
+    v = r[k]
+    if len(v) == len(r["draws"]):
+        v = [v[i] for i, d in enumerate(r["draws"]) if d >= 1000]
+    return pct(v, p)
+
 runs = []
 for p in paths:
     try:
@@ -294,9 +305,9 @@ if TSV:
     for r in runs:
         name = r["log"].replace("darner-play-", "").replace("larp-play-", "").replace(".log", "")
         cols = [
-            name, "", q(r["ms5s"]), q(r["ms5s"], 90), q(r["draws"]),
-            med(r["copies_ms"]), med(r["copies_mb"]), med(r["gpu_ms"]),
-            med(r["qlock"]), med(r["vlock"]),
+            name, "", play(r, "ms5s"), play(r, "ms5s", 90), play(r, "draws"),
+            play(r, "copies_ms"), play(r, "copies_mb"), play(r, "gpu_ms"),
+            play(r, "qlock"), play(r, "vlock"),
             float(r["frames"]) if r["frames"] is not None else None,
         ]
         print("\t".join("-" if c is None else (f"{c:.2f}" if isinstance(c, float) else str(c)) for c in cols))
@@ -310,18 +321,18 @@ w0 = max([len(n) for n in names] + [len("texture queue ms (med/5 s)")]) + 2
 W = max(14, max(len(n) for n in names) + 2)
 
 print()
-print("note: start the capture after the world is live - at the 30 fps cap the menu")
-print("      idles at 30 fps too, so a log that begins at the menu mines menu frames.")
+print("note: a run log covers the whole process. The load screen and the menu idle at")
+print("      the 30 fps cap, so every figure is gameplay windows only (draws >= 1000).")
 print()
 print("PER-RUN SHAPE (5 s wall-clock lines unless said)")
 print("run".ljust(w0) + "".join(n.rjust(W) for n in names))
 def line(label, vals, d=1, w=W):
     print(label.ljust(w0) + "".join(fmt(v, w, d) for v in vals))
-line("median ms/frame", [g(r, "ms5s") for r in runs])
-line("p90 ms/frame", [g(r, "ms5s", 90) for r in runs])
-line("p99 ms/frame", [g(r, "ms5s", 99) for r in runs])
-line("median fps", [g(r, "fps") for r in runs])
-line("median draws", [g(r, "draws", 50) for r in runs], d=0)
+line("median ms/frame", [play(r, "ms5s") for r in runs])
+line("p90 ms/frame", [play(r, "ms5s", 90) for r in runs])
+line("p99 ms/frame", [play(r, "ms5s", 99) for r in runs])
+line("median fps", [play(r, "fps") for r in runs])
+line("median draws", [play(r, "draws", 50) for r in runs], d=0)
 line("frames (budget)", [float(r["frames"]) if r["frames"] is not None else None for r in runs], d=0)
 line("ms/frame 1 s p50", [g(r, "ms1s") for r in runs])
 line("ms/frame 1 s p90", [g(r, "ms1s", 90) for r in runs])
@@ -354,15 +365,15 @@ line("  lists' steps p90", [pct([s["steps"] for s in r["split"]], 90) for r in r
 line("  after send p90", [pct([s["after"] for s in r["split"]], 90) for r in runs])
 line("  flights p90", [pct([s["flights"] for s in r["split"]], 90) for r in runs])
 line("  heaps end max", [max([s["heaps_end"] for s in r["split"]]) if r["split"] else None for r in runs])
-line("copies (CPU) ms", [g(r, "copies_ms") for r in runs])
-line("copies (CPU) MB", [g(r, "copies_mb") for r in runs])
-line("textures ms", [g(r, "tex_ms") for r in runs], d=2)
-line("textures MB", [g(r, "tex_mb") for r in runs], d=2)
-line("GPU ms", [g(r, "gpu_ms") for r in runs])
-line("copy-back ms", [g(r, "back_ms") for r in runs])
-line("copy-back MB", [g(r, "back_mb") for r in runs], d=2)
-line("heap twin MB", [g(r, "twin_mb") for r in runs], d=2)
-line("heap twin ms", [g(r, "twin_ms") for r in runs], d=2)
+line("copies (CPU) ms", [play(r, "copies_ms") for r in runs])
+line("copies (CPU) MB", [play(r, "copies_mb") for r in runs])
+line("textures ms", [play(r, "tex_ms") for r in runs], d=2)
+line("textures MB", [play(r, "tex_mb") for r in runs], d=2)
+line("GPU ms", [play(r, "gpu_ms") for r in runs])
+line("copy-back ms", [play(r, "back_ms") for r in runs])
+line("copy-back MB", [play(r, "back_mb") for r in runs], d=2)
+line("heap twin MB", [play(r, "twin_mb") for r in runs], d=2)
+line("heap twin ms", [play(r, "twin_ms") for r in runs], d=2)
 line("textures up/frame", [r["upl_per_frame"] for r in runs], d=2)
 line("textures up MB/fr", [r["upl_mb_per_frame"] for r in runs], d=3)
 line("texture queue slots", [float(r["queue_slots"]) if r["queue_slots"] is not None else None for r in runs], d=0)
