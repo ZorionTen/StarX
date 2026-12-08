@@ -47,6 +47,8 @@ It writes the row above the marker in this file, the same row into the site's
 without its config cannot be compared to anything. One run writes both files —
 a row in one and not the other is a bug.
 
+| 2026-12-08 | larp promoted | S/1080p/quality/30/fg0 (720p scene) | 55.5 | 18.0 | 63.7 | 69.8 | 6738 | 7.4 | 0.1 | 0.3 | 0.1 | 1.1 | second clean 2 laps, same binary; draws 3.7 % lower |
+
 <!-- rows added by scripts/zx-perf-log.py go above this line -->
 
 ## JSON mirror
@@ -58,6 +60,7 @@ a row in one and not the other is a bug.
   {"date":"2026-12-05","build":"darner-rebar","config":"S/1080p/ultraperf/30/fg0","median_ms":61.9,"fps":16.2,"p90_ms":70.8,"p99_ms":104.5,"draws":7290,"prep_ms":26.8,"copies_ms":10.9,"copies_mb":38.4,"copyback_ms":9.0,"gpu_ms":7.9},
   {"date":"2026-12-06","build":"darner-rebar-720p","config":"S/1080p/quality/30/fg0","median_ms":70.0,"fps":14.3,"p90_ms":84.3,"p99_ms":112.7,"draws":7193,"prep_ms":33.0,"copies_ms":6.7,"copies_mb":43.4,"copyback_ms":9.6,"gpu_ms":9.7},
   {"date":"2026-12-07","build":"larp-eval","config":"S/1080p/quality/30/fg0","median_ms":58.3,"fps":17.1,"p90_ms":69.3,"p99_ms":83.2,"draws":7223,"prep_ms":7.2,"copies_ms":0.1,"copies_mb":0.3,"copyback_ms":0.1,"gpu_ms":1.3},
-  {"date":"2026-12-08","build":"larp-promoted","config":"S/1080p/quality/30/fg0","median_ms":59.4,"fps":16.8,"p90_ms":64.8,"p99_ms":77.5,"draws":6995,"prep_ms":8.6,"copies_ms":0.1,"copies_mb":0.3,"copyback_ms":0.1,"gpu_ms":1.3}
+  {"date":"2026-12-08","build":"larp-promoted","config":"S/1080p/quality/30/fg0","median_ms":59.4,"fps":16.8,"p90_ms":64.8,"p99_ms":77.5,"draws":6995,"prep_ms":8.6,"copies_ms":0.1,"copies_mb":0.3,"copyback_ms":0.1,"gpu_ms":1.3},
+  {"date": "2026-12-08", "build": "larp promoted", "config": "S/1080p/quality/30/fg0", "median_ms": 55.5, "fps": 18.0, "p90_ms": 63.7, "p99_ms": 69.8, "draws": 6738, "prep_ms": 7.4, "copies_ms": 0.1, "copies_mb": 0.3, "copyback_ms": 0.1, "gpu_ms": 1.1}
 ]
 ```
