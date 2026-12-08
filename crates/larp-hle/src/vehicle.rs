@@ -783,14 +783,14 @@ mod tests {
         assert_eq!(cycle_auto_center(), AutoCenterMode::On);
     }
 
-    /// `LARP_AUTO_CENTER_DELAY_MS` (Darner's name too): 2 s by default, `0`
+    /// `LARP_AUTO_CENTER_DELAY_MS` (Darner's name too): 1.5 s by default, `0`
     /// left as the title's own centring, junk read as the default, past 10 s
     /// clamped, and the hold measured from the last motion.
     #[test]
     fn the_auto_center_delay_is_the_variable_or_two_seconds() {
-        assert_eq!(parse_delay(None), 2_000, "unset");
-        assert_eq!(parse_delay(Some("")), 2_000, "empty");
-        assert_eq!(parse_delay(Some(" nope ")), 2_000, "not a number");
+        assert_eq!(parse_delay(None), 1_500, "unset");
+        assert_eq!(parse_delay(Some("")), 1_500, "empty");
+        assert_eq!(parse_delay(Some(" nope ")), 1_500, "not a number");
         assert_eq!(parse_delay(Some("0")), 0, "the title's own centring");
         assert_eq!(parse_delay(Some("750")), 750);
         assert_eq!(parse_delay(Some(" 3500 ")), 3_500, "cmd keeps the spaces");
