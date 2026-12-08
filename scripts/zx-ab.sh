@@ -62,7 +62,9 @@ RUN_CMD="$HOME_WIN/zx-ab-run.cmd"
 # The expected value is the one not already in effect, so one row is one
 # attributable change; the launcher's own set lines stay untouched.
 declare -A CANDIDATE=(
-    [subrender-workers]="LARP_SUBRENDER_WORKERS=5"    # apps/larp/src/subrender.rs:625 - the title's own five
+    # BUILT = 5 and `asked()` returns None for 5 (keep the title's own count), so the
+    # only real values are 6..=(BUILT + added).min(8): 8 asks for the ceiling.
+    [subrender-workers]="LARP_SUBRENDER_WORKERS=8"    # apps/larp/src/subrender.rs:649 - recording threads
     [dstorage-workers]="LARP_DSTORAGE_WORKERS=6"      # crates/larp-hle/src/modules/dstorage.rs:511
     [preload-threads]="LARP_PRELOAD_THREADS=low"      # crates/larp-gpu/src/pipeline/make.rs:1950
     [wait-spin]="LARP_WAIT_SPIN_US=200"               # crates/larp-hle/src/modules/waits.rs:60 - the cap
