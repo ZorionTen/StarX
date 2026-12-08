@@ -21,7 +21,7 @@ variables (`$GAME`, `$LARP_HOME`, `$ATLAS`, `$LARP_EXE`, …).
 | our engine (deployed) | `<game>\zx\ZX.exe` (= `target\release\larp.exe`) — in its own folder because the game's `msvcp140.dll` is 14.29 and kills any exe loaded beside it (see below) |
 | pending/deployed build | `<game>\zx\ZX-pending.exe`, `<game>\zx\ZX.exe.bak` |
 | Darner build (rollback, `darner-final` tag) | `<game>\ZX-darner-final.exe` |
-| old victory build (rollback) | `<game>\ZX-victory-final.exe` |
+| previous-tree build (rollback) | `<game>\ZX-darner-final.exe` |
 | launcher (portable) | `<game>\ZLauncher.exe` |
 | launcher (installer) | `<game>\ZeeX-Launcher-Setup-*.exe` (latest release) |
 | editable launcher layout | `<game>\layout.json` |
@@ -89,7 +89,6 @@ this home; the launchers set no home variable. The golden saves are still under
 | build (halves jobs while a run is up) | `/mnt/d/Projects/StarX/scripts/zx-build.sh` |
 | deploy (stages `zx\ZX-pending.exe` if running) | `/mnt/d/Projects/StarX/scripts/zx-deploy.sh` |
 | pre-run gate + reviewer stamp | `/mnt/d/Projects/StarX/scripts/zx-arm-check.sh` (`stamp`) |
-| frame-phase table from a log | `/mnt/d/Projects/StarX/scripts/zx-phases.sh` |
 | log miner (all metrics) | `/mnt/d/Projects/StarX/scripts/zx-perf-mine.sh` |
 | one-lap A/B harness | `/mnt/d/Projects/StarX/scripts/zx-ab.sh <candidate>` |
 | golden save capture/restore | `/mnt/d/Projects/StarX/scripts/zx-save-reset.sh capture\|restore` |

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Diff two builds' translations of the same console shaders.
 #
-# `VICTORY_SHADER_SAVE=<dir>` makes a run write every console shader it
+# `LARP_SHADER_SAVE=<dir>` makes a run write every console shader it
 # translated (`<hash>.<stage>.cdxil`) and its host translation (`.dxil`).
 # `crates/victory-shader/examples/translate` translates a directory offline,
 # so the same bytes can be fed to the pre-merge and the merged translator and
