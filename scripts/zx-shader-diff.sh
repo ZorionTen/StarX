@@ -15,7 +15,7 @@ set -euo pipefail
 
 DUMP=${1:?usage: zx-shader-diff.sh <dump-dir> [<premerge-tree>]}
 PRE=${2:-/mnt/d/Projects/starx-pre}
-MAIN=${MAIN_TREE:-/mnt/d/Projects/StarX}
+MAIN=${MAIN_TREE:-/mnt/d/Projects/ZeeX}
 WIN=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 
 exe() { printf '%s/target/release/examples/translate.exe' "$1"; }

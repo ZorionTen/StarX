@@ -18,9 +18,9 @@ ENGINE_DIR="$GAME/zx"
 # picks when apps/larp exists), so deploy that one here; the darner build is
 # only the rollback (ZX-darner-final.exe).
 if [ -f "$(dirname "$0")/../apps/larp/Cargo.toml" ]; then
-    BUILT=${BUILT:-/mnt/d/Projects/StarX/target/release/larp.exe}
+    BUILT=${BUILT:-/mnt/d/Projects/ZeeX/target/release/larp.exe}
 else
-    BUILT=${BUILT:-/mnt/d/Projects/StarX/target/release/darner.exe}
+    BUILT=${BUILT:-/mnt/d/Projects/ZeeX/target/release/darner.exe}
 fi
 TASKLIST=/mnt/c/Windows/System32/tasklist.exe
 

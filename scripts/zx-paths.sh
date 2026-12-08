@@ -5,8 +5,8 @@
 # This is the larpcity tree: `main` is larp, and the Darner tree is the
 # `darner-final` tag (rollback binary ZX-darner-final.exe).
 
-REPO=/mnt/d/Projects/StarX
-REPO_WIN='D:\Projects\StarX'
+REPO=/mnt/d/Projects/ZeeX
+REPO_WIN='D:\Projects\ZeeX'
 LAUNCHER_REPO=/mnt/d/Projects/ZeeX-Launcher
 UPSTREAM=/tmp/opencode/dn
 ROLLBACK_TAG=darner-final

@@ -15,4 +15,4 @@ if [ "${running:-0}" -gt 0 ]; then
     echo "zx-build: $running ZX process(es) running - building with $jobs so the game keeps its cores" >&2
 fi
 exec /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command \
-    "Set-Location D:\Projects\StarX; \$env:PATH = \$env:USERPROFILE + '\.cargo\bin;' + \$env:PATH; cargo build --release -p $pkg $jobs"
+    "Set-Location D:\Projects\ZeeX; \$env:PATH = \$env:USERPROFILE + '\.cargo\bin;' + \$env:PATH; cargo build --release -p $pkg $jobs"

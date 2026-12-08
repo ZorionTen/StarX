@@ -2,7 +2,7 @@
 
 Sources read: `/tmp/opencode/larp/crates/larp-gpu/src/{heapfeed,shadow,watch,host,staging}.rs`,
 `/tmp/opencode/larp/apps/larp/src/heap_events.rs`, `/tmp/opencode/larp/crates/larp-game/src/hooks.rs`,
-`/mnt/d/Projects/StarX/crates/darner-gpu/src/{heap_twin,shadow,titlewrite,watch,host,port,memory}.rs`,
+`/mnt/d/Projects/ZeeX/crates/darner-gpu/src/{heap_twin,shadow,titlewrite,watch,host,port,memory}.rs`,
 `host/send.rs`, `crates/darner-game/src/lib.rs`, `apps/darner/src/run.rs`, `docs/perf-2026-12-06.md`,
 `docs/findings.md`. Nothing built, nothing run, no source touched. Same title build on both sides
 (blake3 `b99f876b…` — `larp-game/src/hooks.rs:1276`, `darner-game/src/lib.rs:119`), so tables transfer as data.

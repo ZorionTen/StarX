@@ -20,7 +20,7 @@
 set -uo pipefail
 
 GAME=${GAME:-/mnt/d/Installed_Games/GTA6/GTA6.Xbox.v1.0.2.1-CYBERLEEK}
-REPO=${REPO:-/mnt/d/Projects/StarX}
+REPO=${REPO:-/mnt/d/Projects/ZeeX}
 LAUNCHER=${LAUNCHER:-"$GAME/ZZZ - play.cmd"}
 # The engine lives in <game>\zx\, NOT beside the title. The game ships
 # msvcp140.dll 14.29 and Windows resolves a DLL from the exe's own folder first,

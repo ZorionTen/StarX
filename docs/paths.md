@@ -7,7 +7,7 @@ variables (`$GAME`, `$LARP_HOME`, `$ATLAS`, `$LARP_EXE`, …).
 
 | what | path |
 |---|---|
-| engine source | `/mnt/d/Projects/StarX` (Windows `D:\Projects\StarX`), branch `main` — the larpcity tree; the Darner tree is the tag `darner-final` (`git switch darner-final` / `git show darner-final:<path>`) |
+| engine source | `/mnt/d/Projects/ZeeX` (Windows `D:\Projects\ZeeX`), branch `main` — the larpcity tree; the Darner tree is the tag `darner-final` (`git switch darner-final` / `git show darner-final:<path>`) |
 | launcher source | `/mnt/d/Projects/ZeeX-Launcher` (Windows `D:\Projects\ZeeX-Launcher`) |
 | upstream clone (read-only reference) | `/tmp/opencode/dn` (Gitea `git.gtahub.st/TrustNo1/Darner`) |
 | other fork clone (read-only) | `/tmp/opencode/larp` (`github.com/gamingwithhomie/larp`) |
@@ -55,7 +55,7 @@ this home; the launchers set no home variable. The golden saves are still under
 | crash log | `<home>\data\7952987A\crashes.log` |
 | replacement shaders the tree loads | `<home>\bin\shader-replace` |
 | DLSS/FSR files the launcher names | `%LOCALAPPDATA%\victory\nvidia-sdk` (`LARP_DLSS_PATH` = `...\victory\nvidia-sdk\Streamline\bin\x64`) |
-| the build that deploys as `zx\ZX.exe` | `/mnt/d/Projects/StarX/target/release/larp.exe` |
+| the build that deploys as `zx\ZX.exe` | `/mnt/d/Projects/ZeeX/target/release/larp.exe` |
 | the Darner tree's home (rollback build only) | `%LOCALAPPDATA%\darner` |
 
 ## Golden saves and old data
@@ -65,15 +65,15 @@ this home; the launchers set no home variable. The golden saves are still under
 | golden save tree (bench mirrors it) | `%LOCALAPPDATA%\victory\save-golden` |
 | its backup before the 2026-12-06 capture | `...\victory\save-golden.prev-20261206` |
 | the old victory home (pre-rebase) | `%LOCALAPPDATA%\victory` — still holds the golden saves, the prompt atlas and the DLSS models the launcher names |
-| bench picture (gate compares it) | `/mnt/d/Projects/StarX/scripts/zx-bench-picture.txt` |
+| bench picture (gate compares it) | `/mnt/d/Projects/ZeeX/scripts/zx-bench-picture.txt` |
 | reviewer stamp | `/tmp/opencode/zx/review-stamp` |
 
 ## Prompt atlas
 
 | what | path |
 |---|---|
-| generator | `/mnt/d/Projects/StarX/tools/gfx_input_icons.py` |
-| font | `/mnt/d/Projects/StarX/BarlowCondensed-SemiBold.ttf` |
+| generator | `/mnt/d/Projects/ZeeX/tools/gfx_input_icons.py` |
+| font | `/mnt/d/Projects/ZeeX/BarlowCondensed-SemiBold.ttf` |
 | bindings (labels come from here) | `/mnt/c/Users/ZorionTen/AppData/Local/darner/bindings.ini` |
 | deployed atlas (the game reads this) | `%LOCALAPPDATA%\victory\input_icons_kbm.gfx` |
 | older variants | `...\input_icons_kbm.prev.gfx`, `...\.kbdonly.gfx`, `...\.bothwide-prev.gfx` |
@@ -86,21 +86,21 @@ this home; the launchers set no home variable. The golden saves are still under
 
 | what | path |
 |---|---|
-| build (halves jobs while a run is up) | `/mnt/d/Projects/StarX/scripts/zx-build.sh` |
-| deploy (stages `zx\ZX-pending.exe` if running) | `/mnt/d/Projects/StarX/scripts/zx-deploy.sh` |
-| pre-run gate + reviewer stamp | `/mnt/d/Projects/StarX/scripts/zx-arm-check.sh` (`stamp`) |
-| log miner (all metrics) | `/mnt/d/Projects/StarX/scripts/zx-perf-mine.sh` |
-| one-lap A/B harness | `/mnt/d/Projects/StarX/scripts/zx-ab.sh <candidate>` |
-| golden save capture/restore | `/mnt/d/Projects/StarX/scripts/zx-save-reset.sh capture\|restore` |
-| shader diff helper | `/mnt/d/Projects/StarX/scripts/zx-shader-diff.sh` |
-| shader parts | `/mnt/d/Projects/StarX/tools/zx_shader_parts.py` |
+| build (halves jobs while a run is up) | `/mnt/d/Projects/ZeeX/scripts/zx-build.sh` |
+| deploy (stages `zx\ZX-pending.exe` if running) | `/mnt/d/Projects/ZeeX/scripts/zx-deploy.sh` |
+| pre-run gate + reviewer stamp | `/mnt/d/Projects/ZeeX/scripts/zx-arm-check.sh` (`stamp`) |
+| log miner (all metrics) | `/mnt/d/Projects/ZeeX/scripts/zx-perf-mine.sh` |
+| one-lap A/B harness | `/mnt/d/Projects/ZeeX/scripts/zx-ab.sh <candidate>` |
+| golden save capture/restore | `/mnt/d/Projects/ZeeX/scripts/zx-save-reset.sh capture\|restore` |
+| shader diff helper | `/mnt/d/Projects/ZeeX/scripts/zx-shader-diff.sh` |
+| shader parts | `/mnt/d/Projects/ZeeX/tools/zx_shader_parts.py` |
 | launcher build | `/mnt/d/Projects/ZeeX-Launcher/package.json` (`npm run dist`) |
 
 ## Releases and web
 
 | what | where |
 |---|---|
-| engine repo / releases | `ZorionTen/StarX` — `https://github.com/ZorionTen/StarX/releases` |
+| engine repo / releases | `ZorionTen/ZeeX` — `https://github.com/ZorionTen/ZeeX/releases` |
 | launcher repo / releases | `ZorionTen/ZeeX-Launcher` — `https://github.com/ZorionTen/ZeeX-Launcher/releases` |
 | latest engine release | `ZX.exe` on the latest release (no version pinned here) |
 | latest launcher release | latest release (installer + portable) |
