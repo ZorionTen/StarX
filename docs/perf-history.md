@@ -11,6 +11,20 @@ back), 2 laps, gameplay ticks only (draws ≥ 1000), medians from the 5 s frame
 lines. `prep`, `copies`, `copy-back`, `gpu` are the per-frame medians from the
 same lines.
 
+## How much a row means
+
+Repeat runs of the same build on the same day differ by **up to ~1.5 ms**: on
+2026-12-08 the default measured 55.2 in the early evening, 55.5 an hour earlier
+and 56.9 an hour later with nothing changed, and the morning copy of the same
+build read 59.4. The card's clock and the box's background state move the median
+by ~3 % either way.
+
+So: a change has to beat ~2 ms to be worth a row, and A/B candidates are only
+comparable to a **control run in the same session** (`scripts/zx-ab.sh control`
+pins the default and changes nothing). Three candidates measured that evening —
+4 pipeline workers, 8 recording threads, 6 streaming workers — all landed within
+±1 ms of the control, i.e. no effect.
+
 | date | build | config | median ms | fps | p90 ms | p99 ms | draws | prep ms | copies ms | copies MB | copy-back ms | gpu ms | note |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 2026-12-04 | victory (pre-rebase) | S / 1080p out / DLSS ultra perf / 30 / FG off | 77.4 | 12.9 | 108.2 | 285.0 | 5779 | 61.2 | 31.4 | 60.3 | 23.5 | 4.0 | the old tree, copies dominate |
