@@ -259,6 +259,13 @@ fn main() -> Result<()> {
             card_budget,
             title_args,
         } => {
+            // A launcher's start (`LARP_NO_CONSOLE=1`) has a console window of
+            // its own from the detached spawn: it goes now, before anything
+            // that can create a window of ours. A start from someone's cmd keeps
+            // its console (the variable is not set there).
+            if run::console_free_requested() {
+                run::free_console();
+            }
             // Save the real profile name, then apply the mod alias before
             // querying the driver. Loading `nvapi64.dll` can pull in a
             // `winmm.dll` proxy beside larp.exe as its own dependency.
