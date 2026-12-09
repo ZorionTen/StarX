@@ -61,16 +61,17 @@ mode_translate() {
     fi
     echo
     echo "summary (build A $(basename "$EXE_A")${exe_b:+, build B $(basename "$exe_b")})"
-    for f in "$work/a.txt" "$b_txt"; do
+    for pair in "A:$work/a.txt" "B:$b_txt"; do
+        local label=${pair%%:*} f=${pair#*:}
         [ -s "$f" ] || continue
-        clean "$f" | grep -E "^(containers|programs|structured|live quads|LDS meetings|replaced)" | sed "s/^/  $(basename "$(dirname "$f")") /"
+        clean "$f" | grep -E "^(containers|programs|structured|live quads|LDS meetings|replaced)" | sed "s/^/  $label /" || true
     done
     if [ -n "$exe_b" ]; then
         echo
         local a_notes b_notes
         a_notes=$work/a.notes; b_notes=$work/b.notes
-        clean "$work/a.txt" | grep -E "^(RT-HOST|[0-9a-f]{16})" | sort > "$a_notes"
-        clean "$b_txt" | grep -E "^(RT-HOST|[0-9a-f]{16})" | sort > "$b_notes"
+        (clean "$work/a.txt" | grep -E "^(RT-HOST|[0-9a-f]{16})" | sort > "$a_notes") || true
+        (clean "$b_txt" | grep -E "^(RT-HOST|[0-9a-f]{16})" | sort > "$b_notes") || true
         echo "per-shader notes: A $(wc -l <"$a_notes"), B $(wc -l <"$b_notes")"
         echo "  only in A: $(comm -23 "$a_notes" "$b_notes" | wc -l)"
         echo "  only in B: $(comm -13 "$a_notes" "$b_notes" | wc -l)"
