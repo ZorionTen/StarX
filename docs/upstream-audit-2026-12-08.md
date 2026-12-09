@@ -97,3 +97,39 @@ To make offline shader comparison work again it needs:
    output shape, and pointed at two built binaries rather than two trees'
    examples.
 
+
+---
+
+# v1.3.0 — released 2026-12-09 01:12 UTC, 33 commits past `9b3d8db`
+
+The batch this audit said to wait for. Importer branch: `upstream-v1.3.0`
+(re-import of tag `v1.3.0`, `f2d29fe`; 66 files, +7 106 / −2 717).
+
+## For us specifically (NVIDIA, 32-lane)
+
+| commit | subject | why it matters here |
+|---|---|---|
+| `#484` re-apply | `LARP_HOST_FLOAT` opt-in NVIDIA float forms | three bits: FMax/FMin, med3 clamp, legacy_mul (`host.rs` logs which are on). Off by default |
+| `#2586` | stair-stepped tiled shadow edges on 32-lane NVIDIA (ten shaders as lane pairs) | **picture fix on this card**: 32-lane wave, NVIDIA |
+| `#2206` | pass over stale NVIDIA static-sampler blobs with a generation tag | removes a class of stale-blob mismatches |
+| `#3838` | Streamline frame generation gets the title's camera again | frame generation is off here; not used |
+
+## Perf
+
+| commit | subject |
+|---|---|
+| `#3951` | dstorage: archives read about **4× faster**, one file handle per worker |
+| `#3986` | descriptor stage tables swept incrementally, outside the submit lock |
+| `#3099` + scoping merges | shader cache keys scoped by code features; test-only code and the package version out of the key — fewer needless retranslations |
+
+## Diagnostics (support, not frames)
+
+- `play.log` now opens with the build, the system and the card (`header::print`).
+- A crash lists the faulting instruction and the memory at the registers.
+- `zip-logs` takes the pipeline notes, `BUILD.txt` and text files from `logs`.
+
+## Cost
+
+**Cache: FULL.** The translator key changed, so the first start on this build
+retranslates everything — the same one-time cost as the last sync, and the
+reason not to run it twice.
