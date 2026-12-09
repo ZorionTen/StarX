@@ -4,6 +4,12 @@ Short answer: **yes, and the value coming out of the engine is analog** — but 
 fine it is depends on which source feeds it, and on this box that is XInput,
 because `SDL3.dll` is not beside the engine.
 
+**Confirmed on hardware, 2026-12-09.** With a different pad on the same
+XInput-only path (the log still reads `host pads: from XInput`, `SDL3.dll` still
+absent), sticks and both triggers respond smoothly in the title. So the 8-bit
+trigger of the XInput path is fine in practice; SDL3 is only needed for a
+DualShock 4 or DualSense, which XInput cannot see at all.
+
 ## The three sources
 
 | source | when | sticks | triggers |
