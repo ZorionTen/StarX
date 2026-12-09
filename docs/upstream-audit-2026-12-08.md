@@ -22,10 +22,13 @@ rest are maintenance or picture.
 | `0e17413` | perf(gpu): reuse frame interval from the next tick | pacing, not work |
 | `fbe7875` | perf(gpu): compact joined ranges in place | allocation churn in the submit path |
 
-**Not available:** `2502e45` perf(shader): opt-in NVIDIA host float forms
-(`LARP_HOST_FLOAT`) was merged on 2026-12-07 and **reverted in `b81a203`
-("Revert #484 (LARP_HOST_FLOAT) and #3059 for v1.2.5; they return in v1.3.0")**.
-It is not in `9b3d8db`; do not plan around it until v1.3.0 lands.
+**Not in this tree, but released:** `2502e45` perf(shader): opt-in NVIDIA host
+float forms (`LARP_HOST_FLOAT`) was merged on 2026-12-07, **reverted in
+`b81a203`** for v1.2.5 (patch releases may not change the translator's cache
+key, and this one re-keys every program even with the switch off), and
+re-applied for **v1.3.0, released 2026-12-09 01:12 UTC** — 33 commits after
+`9b3d8db`. So it is testable as soon as the tree moves to v1.3.0, at the cost of
+a full retranslation (Cache: FULL) on first start.
 
 ## B. Prep only (the 7.4 ms)
 
