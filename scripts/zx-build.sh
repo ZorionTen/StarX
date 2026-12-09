@@ -14,5 +14,8 @@ if [ "${running:-0}" -gt 0 ]; then
     half=$(( $(nproc) / 2 )); [ "$half" -lt 1 ] && half=1; jobs="-j $half"
     echo "zx-build: $running ZX process(es) running - building with $jobs so the game keeps its cores" >&2
 fi
+# `LARP_BUILD` is read at compile time (`option_env!`) and shows in the window's
+# title and the first line of play.log; unset, every build calls itself "dev".
+build_name="${LARP_BUILD:-dev}"
 exec /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command \
-    "Set-Location D:\Projects\ZeeX; \$env:PATH = \$env:USERPROFILE + '\.cargo\bin;' + \$env:PATH; cargo build --release -p $pkg $jobs"
+    "Set-Location D:\Projects\ZeeX; \$env:PATH = \$env:USERPROFILE + '\.cargo\bin;' + \$env:PATH; \$env:LARP_BUILD = '$build_name'; cargo build --release -p $pkg $jobs"
