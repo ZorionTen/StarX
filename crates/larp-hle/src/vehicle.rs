@@ -150,7 +150,7 @@ fn should_bypass_auto_center() -> bool {
     )
 }
 
-/// The delay `LARP_AUTO_CENTER_DELAY_MS` names: 2 s when the value is
+/// The delay `LARP_AUTO_CENTER_DELAY_MS` names: 1.5 s when the value is
 /// missing or not a number, `0` (no hold: the title centres at once) kept,
 /// and anything past 10 s clamped to it.
 fn parse_delay(value: Option<&str>) -> u32 {
@@ -804,7 +804,7 @@ mod tests {
     /// left as the title's own centring, junk read as the default, past 10 s
     /// clamped, and the hold measured from the last motion.
     #[test]
-    fn the_auto_center_delay_is_the_variable_or_two_seconds() {
+    fn the_auto_center_delay_is_the_variable_or_1500_ms() {
         assert_eq!(parse_delay(None), 1_500, "unset");
         assert_eq!(parse_delay(Some("")), 1_500, "empty");
         assert_eq!(parse_delay(Some(" nope ")), 1_500, "not a number");
