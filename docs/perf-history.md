@@ -65,6 +65,8 @@ a row in one and not the other is a bug.
 
 | 2026-12-09 | larp 9b3d8db | S/1080p/quality/30/fg0 (720p scene) | 55.0 | 18.2 | 61.3 | 65.2 | 7077 | 7.4 | 0.1 | 0.3 | 0.1 | 0.4 | 216 upstream commits re-imported: submission + state dedupe, SSR shader fix |
 
+| 2026-12-09 | larp v1.3.0 | S/1080p/quality/30/fg0 (720p scene) | 54.5 | 18.3 | 60.1 | 67.6 | 6816 | 6.8 | 0.1 | 0.3 | 0.1 | 0.2 | v1.3.0; first start retranslated everything: 29 min to the world |
+
 <!-- rows added by scripts/zx-perf-log.py go above this line -->
 
 ## JSON mirror
@@ -78,6 +80,7 @@ a row in one and not the other is a bug.
   {"date":"2026-12-07","build":"larp-eval","config":"S/1080p/quality/30/fg0","median_ms":58.3,"fps":17.1,"p90_ms":69.3,"p99_ms":83.2,"draws":7223,"prep_ms":7.2,"copies_ms":0.1,"copies_mb":0.3,"copyback_ms":0.1,"gpu_ms":1.3},
   {"date":"2026-12-08","build":"larp-promoted","config":"S/1080p/quality/30/fg0","median_ms":59.4,"fps":16.8,"p90_ms":64.8,"p99_ms":77.5,"draws":6995,"prep_ms":8.6,"copies_ms":0.1,"copies_mb":0.3,"copyback_ms":0.1,"gpu_ms":1.3},
   {"date": "2026-12-08", "build": "larp promoted", "config": "S/1080p/quality/30/fg0", "median_ms": 55.5, "fps": 18.0, "p90_ms": 63.7, "p99_ms": 69.8, "draws": 6738, "prep_ms": 7.4, "copies_ms": 0.1, "copies_mb": 0.3, "copyback_ms": 0.1, "gpu_ms": 1.1},
-  {"date": "2026-12-09", "build": "larp 9b3d8db", "config": "S/1080p/quality/30/fg0", "median_ms": 55.0, "fps": 18.2, "p90_ms": 61.3, "p99_ms": 65.2, "draws": 7077, "prep_ms": 7.4, "copies_ms": 0.1, "copies_mb": 0.3, "copyback_ms": 0.1, "gpu_ms": 0.4}
+  {"date": "2026-12-09", "build": "larp 9b3d8db", "config": "S/1080p/quality/30/fg0", "median_ms": 55.0, "fps": 18.2, "p90_ms": 61.3, "p99_ms": 65.2, "draws": 7077, "prep_ms": 7.4, "copies_ms": 0.1, "copies_mb": 0.3, "copyback_ms": 0.1, "gpu_ms": 0.4},
+  {"date": "2026-12-09", "build": "larp v1.3.0", "config": "S/1080p/quality/30/fg0", "median_ms": 54.5, "fps": 18.3, "p90_ms": 60.1, "p99_ms": 67.6, "draws": 6816, "prep_ms": 6.8, "copies_ms": 0.1, "copies_mb": 0.3, "copyback_ms": 0.1, "gpu_ms": 0.2}
 ]
 ```
