@@ -76,6 +76,11 @@ declare -A CANDIDATE=(
     [one-queue]="LARP_ONE_QUEUE=1"                   # crates/larp-gpu/src/queues.rs:100
     [quad-variant-wait]="LARP_QUAD_VARIANT_WAIT=1"    # crates/larp-gpu/src/pipeline/make.rs:725 - the earlier behaviour
     [shader-opt]="LARP_SHADER_OPT=0"                  # crates/larp-shader/src/emit/mod.rs:196 - no clean-up passes
+    # NVIDIA float forms (FMax/FMin, med3 clamp, legacy_mul). Offline comparison over
+    # the 19 048-shader corpus: 14 214 shaders change, all smaller, -2.1 % of the
+    # emitted bytes. It is part of the shader cache key, so this run retranslates
+    # everything first -- the same one-time 29 minutes the v1.3.0 start paid.
+    [host-float]="LARP_HOST_FLOAT=1"                  # crates/larp-shader/src/emit/lower.rs:2305
 )
 
 if [ "${1:-}" = "--list" ] || [ -z "${1:-}" ]; then
