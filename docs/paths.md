@@ -7,7 +7,7 @@ variables (`$GAME`, `$LARP_HOME`, `$ATLAS`, `$LARP_EXE`, …).
 
 | what | path |
 |---|---|
-| engine source | `/mnt/d/Projects/ZeeX` (Windows `D:\Projects\ZeeX`), branch `main` — the larpcity tree; the Darner tree is the tag `darner-final` (`git switch darner-final` / `git show darner-final:<path>`) |
+| engine source | `/mnt/d/Projects/ZeeX` (Windows `D:\Projects\ZeeX`), branch `main` — the larpcity tree at `9b3d8db` (the 55.0 ms build). `main-darner` is the **previous** tree (larpcity `5807999`, the 55.5 ms build) — its name says Darner but its contents are the older larp; the Darner engine itself is the tag `darner-final` |
 | launcher source | `/mnt/d/Projects/ZeeX-Launcher` (Windows `D:\Projects\ZeeX-Launcher`) |
 | upstream clone (read-only reference) | `/tmp/opencode/dn` (Gitea `git.gtahub.st/TrustNo1/Darner`) |
 | other fork clone (read-only) | `/tmp/opencode/larp` (`github.com/gamingwithhomie/larp`) |
