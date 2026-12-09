@@ -86,7 +86,10 @@ To make offline shader comparison work again it needs:
 
 1. one run with `LARP_SHADER_SAVE=<dir>` to write the corpus
    (`<hash>.<stage>.cdxil` + the host `.dxil` for each) — the only step that
-   needs the game, and it stays useful for every later build;
+   needs the game, and it stays useful for every later build.
+   `scripts/zx-shader-dump.sh` arms that run (it writes
+   `%LOCALAPPDATA%\larp\zx-shader-dump.cmd` and launches nothing without
+   `--launch`), with its own log because a dumping run is not a measurement;
 2. the script rewritten around `larp.exe translate <dir> --list` with the new
    output shape, and pointed at two built binaries rather than two trees'
    examples.
