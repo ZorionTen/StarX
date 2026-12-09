@@ -18,11 +18,6 @@ pub struct KnownBuild {
     pub blake3: &'static str,
     /// Checked offsets for the button prompt hook.
     pub key_prompts: prompts::HookOffsets,
-    /// The stream the title's prompt icons come from: the archive beside the
-    /// executable, and the byte offset in it. A file served there instead
-    /// (`LARP_REPLACE_STREAMS`) is a prompt atlas of the user's own, with its
-    /// own icons, and the hook must not draw over it.
-    pub prompt_icons_stream: (&'static str, u64),
 }
 
 /// Builds we support.
@@ -33,11 +28,6 @@ pub const KNOWN_BUILDS: &[KnownBuild] = &[KnownBuild {
         movie_address_builder: prompts::PointerOffset(0x62f_3388),
         string_assign: prompts::CodeOffset(0xeb_ba60),
     },
-    // The icon movie (Series 1.0.2.1): 28 KB of the prompt icons, at this
-    // offset of `data.rpf`. A file served there instead
-    // (`LARP_REPLACE_STREAMS`) is a prompt atlas of the user's own, with its
-    // own icons, and the hook must not draw over it.
-    prompt_icons_stream: ("data.rpf", 293_433_344),
 }];
 
 /// Looks up a build by the BLAKE3 hash of its executable.

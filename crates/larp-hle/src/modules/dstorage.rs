@@ -27,9 +27,9 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 
 use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
@@ -154,11 +154,12 @@ extern "system" fn open_file(_: Factory, path: *const u16, iid: *const Guid, out
         tracing::warn!(path = name, %error, "dstorage: opening a file failed");
         return from_win32(&error);
     }
-    tracing::debug!(path = name, iid = iid_text(iid), "dstorage: file opened");
     // SAFETY: a handle we just opened and nobody else owns.
     let file = unsafe { std::fs::File::from_raw_handle(handle) };
+    let seeks = seek_penalty(&file);
+    tracing::debug!(path = name, iid = iid_text(iid), seek_penalty = ?seeks, "dstorage: file opened");
     let id = store::FileId::of(&name, &file);
-    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File { file, id, name });
+    let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), File::new(file, seeks, id));
     put(out, file)
 }
 
@@ -284,12 +285,110 @@ static FACTORY_VTABLE: Methods<16> = Methods([
 
 struct File {
     file: std::fs::File,
+    /// Handles the workers read through, reopened from `file` and given
+    /// back after each read. A synchronous handle runs one read at a time,
+    /// so workers sharing `file` would wait for each other's reads.
+    readers: Mutex<Vec<std::fs::File>>,
+    /// No more handles are opened: `file` is on a drive that seeks (or one
+    /// the host can't tell), or the host refused to reopen it. Reads that
+    /// find `readers` empty go through `file`, one at a time as before.
+    no_readers: AtomicBool,
     /// What the decoded-result store knows it by (`None`: its size and
     /// time could not be read; nothing of it is stored).
     id: Option<store::FileId>,
-    /// The path the title opened it by: what a stream replacement is
-    /// matched on ([`replacement`]), and what a failed request says.
-    name: String,
+}
+
+impl File {
+    /// `seeks`: whether the drive under `file` pays for seeks (`None`: the
+    /// host can't tell). Reads go side by side only where it's known not to.
+    fn new(file: std::fs::File, seeks: Option<bool>, id: Option<store::FileId>) -> Self {
+        File { file, readers: Mutex::new(Vec::new()), no_readers: AtomicBool::new(seeks != Some(false)), id }
+    }
+
+    /// A handle of its own for one read: a returned one, else `file`
+    /// reopened (`None` if the host refuses; read through `file` then).
+    fn reader(&self) -> Option<std::fs::File> {
+        if let Some(reader) = self.readers.lock().unwrap_or_else(|e| e.into_inner()).pop() {
+            return Some(reader);
+        }
+        if self.no_readers.load(Ordering::Relaxed) {
+            return None;
+        }
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, ReOpenFile};
+        const GENERIC_READ: u32 = 0x8000_0000;
+        // SAFETY: `file` is an open handle; the new one is ours alone.
+        let handle = unsafe { ReOpenFile(self.file.as_raw_handle(), GENERIC_READ, FILE_SHARE_READ, 0) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            if !self.no_readers.swap(true, Ordering::Relaxed) {
+                tracing::debug!(error = %std::io::Error::last_os_error(), "dstorage: reopening a file failed");
+            }
+            return None;
+        }
+        // SAFETY: a handle we just opened and nobody else owns.
+        Some(unsafe { std::fs::File::from_raw_handle(handle) })
+    }
+}
+
+/// Whether the drive under `file` pays for seeks (a spinning disk), where
+/// reads side by side could cost more seeks than they save. `None` if the
+/// host can't tell.
+fn seek_penalty(file: &std::fs::File) -> Option<bool> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, GetFinalPathNameByHandleW, OPEN_EXISTING, VOLUME_NAME_GUID,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    use windows_sys::Win32::System::Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
+        StorageDeviceSeekPenaltyProperty,
+    };
+    // `\\?\Volume{...}\the\path`: the volume is the part before the 4th `\`.
+    let mut path = vec![0u16; 512];
+    loop {
+        // SAFETY: `path` holds `path.len()` characters.
+        let n = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, VOLUME_NAME_GUID)
+        } as usize;
+        match n {
+            0 => return None,
+            n if n >= path.len() => path.resize(n + 1, 0),
+            n => break path.truncate(n),
+        }
+    }
+    let end = path.iter().enumerate().filter(|&(_, &c)| c == u16::from(b'\\')).nth(3)?.0;
+    path.truncate(end);
+    path.push(0);
+    // SAFETY: a NUL-terminated path; no access is asked, only queries.
+    let handle = unsafe {
+        CreateFileW(path.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    // SAFETY: a handle we just opened and nobody else owns; closed on drop.
+    let volume = unsafe { std::fs::File::from_raw_handle(handle) };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut size = 0u32;
+    // SAFETY: both buffers are the sizes passed; the call is synchronous.
+    let ok = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            size_of_val(&query) as u32,
+            (&raw mut answer).cast(),
+            size_of_val(&answer) as u32,
+            &mut size,
+            std::ptr::null_mut(),
+        )
+    };
+    (ok != 0 && size as usize >= size_of_val(&answer)).then_some(answer.IncursSeekPenalty)
 }
 
 static FILE_VTABLE: Methods<8> = Methods([
@@ -1076,144 +1175,6 @@ fn fail(request: &Request, hr: HRESULT, why: &str) -> HRESULT {
     hr
 }
 
-/// `LARP_REPLACE_STREAMS` (ported from Darner's `DARNER_REPLACE_STREAMS`):
-/// `archive@offset=path` entries separated by `;`, e.g.
-/// `data.rpf@293433344=D:\mods\input_icons_kbm.gfx`. Read once; an entry
-/// that does not parse or whose file cannot be read is reported and skipped.
-/// The named file's bytes serve the stream instead of the archive's — the
-/// keyboard prompt icons are put into the title this way.
-struct Replacement {
-    archive: String,
-    offset: u64,
-    bytes: Vec<u8>,
-    served: AtomicBool,
-}
-
-static REPLACEMENTS: LazyLock<Vec<Replacement>> = LazyLock::new(load_replacements);
-
-/// Reads the replacement table at once, so the boot log says whether
-/// `LARP_REPLACE_STREAMS` was seen and loaded.
-pub(crate) fn init_replacements() {
-    LazyLock::force(&REPLACEMENTS);
-}
-
-/// The value of the variable that names the table: `LARP_REPLACE_STREAMS`,
-/// or Darner's `DARNER_REPLACE_STREAMS` where the former is unset (a
-/// launcher written for Darner keeps working).
-fn replacements_spec() -> Option<std::ffi::OsString> {
-    std::env::var_os("LARP_REPLACE_STREAMS")
-        .or_else(|| std::env::var_os("DARNER_REPLACE_STREAMS"))
-}
-
-fn load_replacements() -> Vec<Replacement> {
-    let Some(spec) = replacements_spec() else {
-        tracing::info!("dstorage: LARP_REPLACE_STREAMS is not set (no stream replacements)");
-        return Vec::new();
-    };
-    let spec = spec.to_string_lossy().into_owned();
-    let mut table = Vec::new();
-    for entry in spec.split(';').map(str::trim).filter(|e| !e.is_empty()) {
-        let parsed = entry.split_once('=').and_then(|(key, path)| {
-            let (archive, offset) = key.split_once('@')?;
-            Some((
-                archive.trim().to_ascii_lowercase(),
-                offset.trim().parse::<u64>().ok()?,
-                path.trim(),
-            ))
-        });
-        let Some((archive, offset, path)) = parsed else {
-            tracing::warn!(entry, "dstorage: a replacement entry is not archive@offset=path");
-            continue;
-        };
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                tracing::info!(
-                    archive,
-                    offset,
-                    path,
-                    size = bytes.len(),
-                    "dstorage: replacement stream loaded"
-                );
-                table.push(Replacement {
-                    archive,
-                    offset,
-                    bytes,
-                    served: AtomicBool::new(false),
-                });
-            }
-            Err(error) => tracing::warn!(path, %error, "dstorage: a replacement file cannot be read"),
-        }
-    }
-    table
-}
-
-/// The archive name a path names, as the replacement table stores it: its file
-/// name, lower-cased (`data.rpf`, also for `G:\GTA\Data.RPF`).
-fn archive_name(path: &str) -> Option<String> {
-    Some(std::path::Path::new(path).file_name()?.to_string_lossy().to_ascii_lowercase())
-}
-
-/// The path of the file `request` reads from; empty for a request whose
-/// source is memory.
-fn source_path(request: &Request) -> &str {
-    if request.options & MEMORY_SOURCE != 0 || request.source.is_null() {
-        return "";
-    }
-    // SAFETY: a file object we created; the title keeps it open.
-    &unsafe { &*request.source.cast::<Instance<File>>() }.state.name
-}
-
-/// The replacement for the stream at `offset` of the archive `path` names,
-/// if the user named one. Matched by the archive's file name.
-fn replacement(path: &str, offset: u64) -> Option<&'static [u8]> {
-    let name = archive_name(path)?;
-    let r = REPLACEMENTS
-        .iter()
-        .find(|r| r.offset == offset && r.archive == name)?;
-    if !r.served.swap(true, Ordering::Relaxed) {
-        tracing::info!(
-            archive = r.archive,
-            offset,
-            size = r.bytes.len(),
-            "dstorage: replacement stream served"
-        );
-    }
-    Some(&r.bytes)
-}
-
-/// Whether the user names a replacement for the stream at `offset` of the
-/// archive called `archive`, reduced to its file name as [`replacement`] does
-/// it, so a path and a bare name both match. Only where the file goes is looked
-/// at, never what it is called or what it holds: the prompt atlas is put into
-/// the title this way, and any file served for that stream carries the icons in
-/// place of the title's.
-pub fn replaces(archive: &str, offset: u64) -> bool {
-    replaces_in(&REPLACEMENTS, archive, offset)
-}
-
-/// [`replaces`] over a table, for the tests.
-fn replaces_in(table: &[Replacement], archive: &str, offset: u64) -> bool {
-    let Some(name) = archive_name(archive) else {
-        return false;
-    };
-    table.iter().any(|r| r.offset == offset && r.archive == name)
-}
-
-/// The offsets the user replaces streams of the archive `archive` (a file name or a
-/// path) at. For the startup check that says a replacement for the prompt icons'
-/// archive misses the stream they come from.
-pub fn replaced_offsets(archive: &str) -> Vec<u64> {
-    replaced_offsets_in(&REPLACEMENTS, archive)
-}
-
-/// [`replaced_offsets`] over a table, for the tests.
-fn replaced_offsets_in(table: &[Replacement], archive: &str) -> Vec<u64> {
-    let Some(name) = archive_name(archive) else {
-        return Vec::new();
-    };
-    table.iter().filter(|r| r.archive == name).map(|r| r.offset).collect()
-}
-
 /// Reads, inflates and/or unpacks, and writes one request; how it was
 /// served.
 fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRESULT> {
@@ -1275,30 +1236,6 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         .map_err(|hr| fail(hr, "copying"));
     }
     let tables = if bc != 0 { Some(bcpack_tables()?) } else { None };
-    // The user's file serves the uncompressed stream instead of the
-    // archive's — the keyboard prompt icons arrive here.
-    if options & ZLIB != 0 && bc == 0 && options & MEMORY_SOURCE == 0
-        && let Some(bytes) = replacement(source_path(request), request.offset)
-    {
-        if bytes.len() <= size {
-            let n = bytes.len();
-            return stats::timed(Phase::Write, || {
-                into_destination(request, into, size, |out| {
-                    out[..n].copy_from_slice(bytes);
-                    out[n..].fill(0);
-                    Ok(out.len())
-                })
-            })
-            .map(|()| Served::Plain)
-            .map_err(|hr| fail(hr, "a replacement stream"));
-        }
-        tracing::warn!(
-            offset = request.offset,
-            replacement = bytes.len(),
-            destination_size = size,
-            "dstorage: a replacement stream is larger than the destination and was not served"
-        );
-    }
     // The store: a BCPack request from a file it holds is written from
     // there, through the same destination path as a decode.
     let wanted = store::wanted(request, file_id(request));
@@ -1484,11 +1421,11 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
         return Ok(());
     }
     // SAFETY: a file object we created; the title keeps it open.
-    let file = &unsafe { &*request.source.cast::<Instance<File>>() }
-        .state
-        .file;
+    let state = &unsafe { &*request.source.cast::<Instance<File>>() }.state;
+    let reader = state.reader();
+    let file = reader.as_ref().unwrap_or(&state.file);
     let mut done = 0;
-    loop {
+    let read = loop {
         if done == out.len() {
             break Ok(());
         }
@@ -1497,7 +1434,11 @@ fn read_from(request: &Request, out: &mut [u8]) -> Result<(), HRESULT> {
             Ok(n) => done += n,
             Err(error) => break Err(from_win32(&error)),
         }
+    };
+    if let Some(reader) = reader {
+        state.readers.lock().unwrap_or_else(|e| e.into_inner()).push(reader);
     }
+    read
 }
 
 /// Runs `fill` on the destination's first `len` bytes; `fill` returns how
@@ -1604,6 +1545,120 @@ mod queue_tests {
         assert_eq!(size(ZLIB), 8 << 20);
         assert_eq!(size(ZLIB | 2), STAGING);
         assert_eq!(size(MEMORY_SOURCE | ZLIB | 2), 24 << 20);
+    }
+
+    /// Workers reading one file at once each read through a handle of
+    /// their own, which is kept for the next read.
+    #[test]
+    fn concurrent_reads_of_a_file_take_handles_of_their_own() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-readers-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..64u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let state = File {
+            file: std::fs::File::open(&path).unwrap(),
+            readers: Mutex::new(Vec::new()),
+            no_readers: AtomicBool::new(false),
+            id: None,
+        };
+        let (mut a, mut b) = (state.reader().unwrap(), state.reader().unwrap());
+        let handles = [state.file.as_raw_handle(), a.as_raw_handle(), b.as_raw_handle()];
+        assert!(handles[0] != handles[1] && handles[0] != handles[2] && handles[1] != handles[2]);
+        // Each its own file object (a duplicated handle would share one, and
+        // its reads would still wait for each other): positions are apart.
+        use std::io::Seek;
+        a.seek(std::io::SeekFrom::Start(9)).unwrap();
+        assert_eq!(b.stream_position().unwrap(), 0);
+        state.readers.lock().unwrap().extend([a, b]);
+
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+        let request = Request {
+            options: 0, destination: std::ptr::null_mut(), _page_offset: 0, destination_size: 16,
+            source: file.cast_const(), offset: 40, source_size: 16, intermediate_size: 0, tag: 0,
+            name: std::ptr::null(),
+        };
+        let mut out = [0u8; 16];
+        assert_eq!(read_from(&request, &mut out), Ok(()));
+        assert_eq!(out[..], bytes[40..56]);
+        let mut past = [0u8; 32];
+        assert_eq!(read_from(&request, &mut past), Err(END_OF_FILE));
+        // SAFETY: created above and not shared.
+        assert_eq!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().len(), 2);
+        release::<File>(file.cast());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Only a drive known not to seek reads side by side: one that seeks,
+    /// or one the host can't tell, keeps reading through its one handle.
+    #[test]
+    fn only_a_drive_known_not_to_seek_reads_side_by_side() {
+        let path = std::env::temp_dir().join(format!("larp-dstorage-seeks-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..64u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        for (seeks, side_by_side) in [(Some(false), true), (Some(true), false), (None, false)] {
+            let state = File::new(std::fs::File::open(&path).unwrap(), seeks, None);
+            assert_eq!(state.reader().is_some(), side_by_side, "{seeks:?}");
+            let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+            let request = Request {
+                options: 0, destination: std::ptr::null_mut(), _page_offset: 0, destination_size: 16,
+                source: file.cast_const(), offset: 8, source_size: 16, intermediate_size: 0, tag: 0,
+                name: std::ptr::null(),
+            };
+            let mut out = [0u8; 16];
+            assert_eq!(read_from(&request, &mut out), Ok(()));
+            assert_eq!(out[..], bytes[8..24]);
+            // A reopened handle is kept for the next read; none is opened otherwise.
+            // SAFETY: created above and not shared.
+            let kept = unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().len();
+            assert_eq!(kept, usize::from(side_by_side), "{seeks:?}");
+            release::<File>(file.cast());
+        }
+
+        // The real query, through `open_file`: the file starts the way
+        // `File::new` says for whatever this drive answers.
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut raw = std::ptr::null_mut();
+        assert_eq!(open_file(std::ptr::null(), wide.as_ptr(), std::ptr::null(), &mut raw), 0);
+        // SAFETY: just created and not shared.
+        let state = &unsafe { &*raw.cast::<Instance<File>>() }.state;
+        assert_eq!(state.no_readers.load(Ordering::Relaxed), seek_penalty(&state.file) != Some(false));
+        release::<File>(raw.cast());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A file the host refuses to reopen (here: held without sharing)
+    /// stops trying and reads through its own handle, to the end and past.
+    #[test]
+    fn a_file_that_cannot_be_reopened_reads_through_its_own_handle() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let path = std::env::temp_dir().join(format!("larp-dstorage-unshared-{}", std::process::id()));
+        let bytes: Vec<u8> = (0..64u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let state = File {
+            file: std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap(),
+            readers: Mutex::new(Vec::new()),
+            no_readers: AtomicBool::new(false),
+            id: None,
+        };
+        assert!(state.reader().is_none());
+        assert!(state.no_readers.load(Ordering::Relaxed));
+
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+        let request = |offset| Request {
+            options: 0, destination: std::ptr::null_mut(), _page_offset: 0, destination_size: 16,
+            source: file.cast_const(), offset, source_size: 16, intermediate_size: 0, tag: 0,
+            name: std::ptr::null(),
+        };
+        for _ in 0..2 {
+            let mut out = [0u8; 16];
+            assert_eq!(read_from(&request(48), &mut out), Ok(()));
+            assert_eq!(out[..], bytes[48..64]);
+            assert_eq!(read_from(&request(56), &mut out), Err(END_OF_FILE));
+        }
+        // SAFETY: created above and not shared.
+        assert!(unsafe { &*file.cast::<Instance<File>>() }.state.readers.lock().unwrap().is_empty());
+        release::<File>(file.cast());
+        std::fs::remove_file(&path).unwrap();
     }
 
     fn queue_for_test() -> *mut Instance<Queue> {
@@ -2115,68 +2170,5 @@ mod queue_tests {
         );
         larp_gpu::mips::release(handle);
         release(q);
-    }
-}
-
-/// The stream replacement table (`LARP_REPLACE_STREAMS`).
-#[cfg(test)]
-mod replacement_tests {
-    use super::*;
-
-    /// A prompt atlas is recognised by where it is served, never by its name:
-    /// any file for the icon movie's stream counts, the same stream of another
-    /// archive or another offset does not.
-    #[test]
-    fn a_replacement_is_found_by_archive_and_offset_whatever_the_file() {
-        let table = [
-            Replacement {
-                archive: "data.rpf".to_owned(),
-                offset: 293_433_344,
-                bytes: b"an atlas".to_vec(),
-                served: AtomicBool::new(false),
-            },
-            Replacement {
-                archive: "data.rpf".to_owned(),
-                offset: 4_096,
-                bytes: b"a texture".to_vec(),
-                served: AtomicBool::new(false),
-            },
-            Replacement {
-                archive: "levels.rpf".to_owned(),
-                offset: 293_433_344,
-                bytes: b"another atlas".to_vec(),
-                served: AtomicBool::new(false),
-            },
-        ];
-        assert!(replaces_in(&table, "data.rpf", 293_433_344));
-        // The parse lower-cases the archive, and the file name matches that way too.
-        assert!(replaces_in(&table, "DATA.RPF", 293_433_344));
-        assert!(!replaces_in(&table, "data.rpf", 293_433_345), "its neighbour");
-        assert!(!replaces_in(&table, "levels.rpf", 4_096), "another archive");
-        assert!(!replaces_in(&[], "data.rpf", 293_433_344), "nothing configured");
-    }
-
-    /// The archive is reduced to its file name before it is compared, as the serve path
-    /// does it: a full path matches a configured bare name, in any case, and the offset
-    /// still has to be the same one.
-    #[test]
-    fn a_configured_archive_matches_by_file_name_whatever_the_path() {
-        let table = [Replacement {
-            archive: "data.rpf".to_owned(),
-            offset: 293_433_344,
-            bytes: b"an atlas".to_vec(),
-            served: AtomicBool::new(false),
-        }];
-        for path in ["data.rpf", "Data.RPF", r"G:\GTA6\data.rpf", r"G:\GTA6\DATA.RPF"] {
-            assert!(replaces_in(&table, path, 293_433_344), "{path}");
-        }
-        for path in ["data.rpf", r"G:\GTA6\data.rpf"] {
-            assert!(!replaces_in(&table, path, 293_433_345), "{path} at another offset");
-        }
-        assert!(!replaces_in(&table, r"G:\GTA6\levels.rpf", 293_433_344), "another archive");
-        // The startup check is offered every offset of the archive, by any path form.
-        assert_eq!(replaced_offsets_in(&table, "data.rpf"), [293_433_344]);
-        assert_eq!(replaced_offsets_in(&table, r"G:\GTA6\Data.RPF"), [293_433_344]);
-        assert!(replaced_offsets_in(&table, "levels.rpf").is_empty());
     }
 }
