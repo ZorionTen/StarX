@@ -55,6 +55,13 @@ scripts/zx-perf-log.py "$(ls -t $LOGS/larp-play-*.log | head -1)" \
   [--change "what changed" --effect "what it bought"]
 ```
 
+The logger refuses a run that is not the measurement picture: it reads the
+log's `launch` line and compares it with `scripts/zx-bench-picture.txt` (the
+Series S scene, DLSS quality, frame generation off, sharpening as the file says),
+and writes nothing when they differ — so a session played on other settings can
+never reach this table or the site's JSON. `--allow-any-config` is the deliberate
+exception.
+
 It writes the row above the marker in this file, the same row into the site's
 `docs/perf-data.json` (in the launcher repo, `$ZEEX_LAUNCHER_REPO` or the sibling
 `ZeeX-Launcher`), and prints both. Keep the `config` description exact; a row

@@ -32,6 +32,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "perf-history.md"
+BENCH = ROOT / "scripts" / "zx-bench-picture.txt"
+# The scene the history is measured on: the Series S console profile.
+SCENE = "series-s"
 MARK = "<!-- rows added by scripts/zx-perf-log.py go above this line -->"
 LAUNCHER = Path(os.environ.get("ZEEX_LAUNCHER_REPO") or ROOT.parent / "ZeeX-Launcher")
 DATA = LAUNCHER / "docs" / "perf-data.json"
@@ -53,6 +56,55 @@ SKELETON = {
     "rows": [],
     "changes": [],
 }
+
+
+def launch_pins(log):
+    """The run's console profile and LARP_* values, from the log's launch header."""
+    profile, pins = None, {}
+    for line in log.open(encoding="utf-8", errors="replace"):
+        s = ANSI.sub("", line).strip()
+        if not s.startswith("launch "):
+            continue
+        body = s[len("launch "):]
+        m = re.search(r"--console\s+(\S+)", body)
+        profile = m.group(1) if m else None
+        for k, v in re.findall(r"(LARP_[A-Z0-9_]+)=(\S+)", body):
+            pins[k] = v
+        break
+    return profile, pins
+
+
+def bench_rules():
+    """`NAME=VALUE` (must be set) and `!NAME` (must not be set) from the picture."""
+    rules = {}
+    for raw in BENCH.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("!"):
+            rules[line[1:].strip()] = None
+        elif "=" in line:
+            k, v = line.split("=", 1)
+            rules[k.strip()] = v.strip()
+    return rules
+
+
+def picture_problems(log):
+    """What this run does differently from the measurement picture. Empty: it is one."""
+    profile, pins = launch_pins(log)
+    problems = []
+    if profile != SCENE:
+        problems.append(f"console profile {profile!r}: the history is the {SCENE!r} scene")
+    for key, want in bench_rules().items():
+        got = pins.get(key)
+        if want is None:
+            if got is not None:
+                problems.append(f"{key}={got} is set, and the picture says it must not be")
+        elif got is None:
+            problems.append(f"{key} is not set, and the picture says {want}")
+        elif got != want:
+            problems.append(f"{key}={got}, and the picture says {want}")
+    return problems
 
 
 def q(values, p):
@@ -179,7 +231,21 @@ def main():
     ap.add_argument("--date", default=date.today().isoformat())
     ap.add_argument("--data", type=Path, default=DATA)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--allow-any-config", action="store_true",
+                    help="write a row from a run that is not the measurement picture")
     a = ap.parse_args()
+
+    problems = picture_problems(a.log)
+    if problems and not a.allow_any_config:
+        print("zx-perf-log: this run is not the measurement picture; nothing written:", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
+        print("  (--allow-any-config writes it anyway, for a deliberate exception)", file=sys.stderr)
+        sys.exit(65)
+    if problems:
+        print("zx-perf-log: outside the picture, writing anyway (--allow-any-config):", file=sys.stderr)
+        for p in problems:
+            print(f"  - {p}", file=sys.stderr)
 
     m = mine(a.log)
     fps = 1000.0 / m["median"]
