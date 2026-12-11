@@ -371,7 +371,7 @@ pub(crate) fn wrote_line() {
     }
     use std::sync::atomic::Ordering::Relaxed;
     let [highest, past] = DEVICE_WRITES.each_ref().map(|c| c.load(Relaxed));
-    tracing::debug!(
+    tracing::info!(
         "  title slots device calls wrote, since the start: the highest {} (the host's title slots end at {}), {past} writes at or past that end",
         highest.saturating_sub(1),
         larp_shader::emit::view_title_limit(),
